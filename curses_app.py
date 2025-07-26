@@ -7,6 +7,9 @@ import sys
 import textwrap
 from typing import List, Dict, Any
 import logging
+
+from get_nfs_logs import get_logs
+
 logging.basicConfig(filename='debug.log', level=logging.DEBUG)
 
 jobs_data = [
@@ -70,7 +73,6 @@ class JobMonitor:
     def setup_signal_handlers(self):
         """Setup signal handlers for Ctrl+C."""
         def signal_handler(signum, frame):
-            curses.endwin()
             sys.exit(0)
         signal.signal(signal.SIGINT, signal_handler)
         
@@ -101,7 +103,7 @@ class JobMonitor:
         start_row = 7
         
         # Column headers
-        headers = ["Job Name", "Status", "Instance Type", "Description", "Created", "GPUs", "Duration"]
+        headers = ["Job Name", "Status", "Description", "Created", "GPUs", "Instance Type", "Duration"]
         
         # Calculate column widths to fit full width
         available_width = width - 3  # Leave 1 char margin on each side
@@ -110,11 +112,11 @@ class JobMonitor:
         
         # Fixed widths for columns that must not wrap (calculated from sample data)
         fixed_widths = {
-            1: 8,   # Status - "Running" fits in 8
-            2: 30,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
-            4: 19,  # Created - "2025-07-19T10:55:59Z" needs 19
-            5: 4,   # GPUs - max expected is 4 chars
-            6: 8   # Duration - "00:03:42" needs 8, could be longer for days
+            "Status": 7,   # Status - "Running" fits in 8
+            "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
+            "Created": 19,  # Created - "2025-07-19T10:55:59Z" needs 19
+            "GPUs": 4,   # GPUs - max expected is 4 chars
+            "Duration": 8   # Duration - "00:03:42" needs 8, could be longer for days
         }
         
         # Calculate remaining width for Job Name and Description
@@ -125,59 +127,39 @@ class JobMonitor:
         # Give more space to Job Name since it's typically longer
         job_name_width = min(max(20, remaining_width * 50 // 100), 47)
         description_width = max(15, remaining_width - job_name_width)  # Rest to description
-        
-        # Build final column widths array
-        col_widths = [0] * len(headers)
-        col_widths[0] = job_name_width    # Job Name
-        col_widths[1] = fixed_widths[1]   # Status
-        col_widths[2] = fixed_widths[2]   # Instance Type
-        col_widths[3] = description_width # Description
-        col_widths[4] = fixed_widths[4]   # Created
-        col_widths[5] = fixed_widths[5]   # GPUs
-        col_widths[6] = fixed_widths[6]   # Duration
-        
-        separator_width = min(sum(col_widths) + separators, available_width)
-        self.stdscr.addstr(start_row, 1, "─" * separator_width)
+    
+        col_widths = dict(**fixed_widths)
+        col_widths["Job Name"] = job_name_width
+        col_widths["Description"] = description_width
+
+        # Draw separator line
+        self.stdscr.addstr(start_row, 1, "─" * available_width)
 
         start_row += 1
 
         # Draw headers
         x = 1
-        for i, (header, col_width) in enumerate(zip(headers, col_widths)):
+        for header in headers:
+            col_width = col_widths[header]
             self.stdscr.addstr(start_row, x, header[:col_width], curses.color_pair(3) | curses.A_BOLD)
             x += col_width + 1
             
         # Draw separator line
-        separator_width = min(sum(col_widths) + separators, available_width)
-        self.stdscr.addstr(start_row + 1, 1, "─" * separator_width)
+        self.stdscr.addstr(start_row + 1, 1, "─" * available_width)
         
         # Calculate how many rows each job might need (for wrapping)
+        
         job_display_data = []
         for job in jobs_data:
-            job_values = [
-                job["Job Name"],
-                job["Status"],
-                job["Instance Type"], 
-                job["Description"],
-                job["Created"],
-                str(job["GPUs"]),
-                job["Duration"]
-            ]
-            
             # Handle text wrapping/truncation for each column
             wrapped_columns = []
             max_lines = 1
-            for i, (value, col_width) in enumerate(zip(job_values, col_widths)):
-                text = str(value)
-                
-                if i in [1, 2, 4, 5, 6]:  # Status, Instance Type, Created, GPUs, Duration - never wrap
-                    # These columns must always display without wrapping or cutting
-                    wrapped_lines = [text]
-                elif i in [0, 3]:  # Job Name and Description - can wrap if needed
-                    if len(text) <= col_width:
-                        wrapped_lines = [text]
-                    else:
-                        wrapped_lines = self.wrap_text(text, col_width)
+            for header in headers:
+                text = str(job[header])
+                col_width = col_widths[header]
+
+                if header in ["Job Name", "Description"]:
+                    wrapped_lines = self.wrap_text(text, col_width)
                 else:
                     wrapped_lines = [text]
                 
@@ -217,16 +199,24 @@ class JobMonitor:
             for row_offset in range(max_lines):
                 x = 1
                 for col_idx, (wrapped_lines, col_width) in enumerate(zip(wrapped_columns, col_widths)):
+                    header = headers[col_idx]
+                    col_width = col_widths[header]
+                    
                     if row_offset < len(wrapped_lines):
                         text = wrapped_lines[row_offset]
                     else:
                         text = ""
 
-                    # Right-align for GPUs
-                    if col_idx == 5 or col_idx == 6:
+                    color = curses.color_pair(1) if i == self.selected_job else curses.color_pair(2)
+                    display_text = text.ljust(col_width)[:col_width]
+
+                    if headers[col_idx] == "Instance Type":
+                        color = curses.color_pair(1) if i == self.selected_job else curses.color_pair(2) | curses.A_DIM
+                    elif headers[col_idx] == "GPUs":
                         display_text = text.rjust(col_width)[:col_width]
-                    else:
-                        display_text = text.ljust(col_width)[:col_width]
+                    elif headers[col_idx] == "Status":
+                        if text == "Running":
+                            color = curses.color_pair(1) if i == self.selected_job else curses.color_pair(4)
 
                     if current_row + row_offset < height - 1 and x + len(display_text) < width - 1:
                         try:
@@ -234,7 +224,8 @@ class JobMonitor:
                         except curses.error:
                             pass
                     x += col_width + 1
-            
+
+            self.stdscr.addstr(current_row + max_lines, 1, "-" * available_width, curses.color_pair(2) | curses.A_DIM)            
             current_row += max_lines + 1
                 
     def draw_footer(self):
@@ -279,7 +270,7 @@ class JobMonitor:
 
     def draw_main_screen(self):
         """Draw the main screen with job list."""
-        self.stdscr.clear()
+        self.stdscr.erase()
         self.draw_header()
         self.draw_gpu_usage(total_gpu_num=300, used_gpus=284, allocation_name="alloc-sberdevices-symformer-h100-sr008")
         self.draw_job_list()
@@ -293,7 +284,7 @@ class JobMonitor:
         
         height, width = self.stdscr.getmaxyx()
         menu_width = min(60, width - 4)
-        menu_height = 8
+        menu_height = 10
         menu_y = (height - menu_height) // 2
         menu_x = (width - menu_width) // 2
         
@@ -306,10 +297,10 @@ class JobMonitor:
         wrapped_name = self.wrap_text(job_name, menu_width - 4)
         menu_win.addstr(1, 2, "Select action for:", curses.color_pair(3) | curses.A_BOLD)
         for i, line in enumerate(wrapped_name[:2]):  # Show max 2 lines
-            menu_win.addstr(2 + i, 2, line, curses.color_pair(2))
+            menu_win.addstr(2 + i, 2, line, curses.color_pair(2) | curses.A_BOLD)
         
         # Menu options
-        options = ["Stop Job", "Show Logs", "Cancel"]
+        options = ["Show logs", "Show NFS logs", "Stop Job", "Cancel"]
         selected_option = 0
         
         while True:
@@ -320,6 +311,7 @@ class JobMonitor:
             # Draw options
             for i, option in enumerate(options):
                 color = curses.color_pair(1) if i == selected_option else curses.color_pair(2)
+                color = color | curses.A_BOLD
                 menu_win.addstr(5 + i, 2, f"{i+1}. {option}", color)
             
             menu_win.refresh()
@@ -331,36 +323,41 @@ class JobMonitor:
             elif key == curses.KEY_DOWN and selected_option < len(options) - 1:
                 selected_option += 1
             elif key == ord('\n') or key == curses.KEY_ENTER:
-                if selected_option == 0:  # Stop Job
+                if selected_option == 2:  # Stop Job
                     menu_win.clear()
                     del menu_win
                     if self.show_confirmation_dialog(job_name):
                         self.show_notification(f"Job stopped: {self.truncate_text(job_name, 40)}")
                     return
-                elif selected_option == 1:  # Show Logs
+                elif selected_option == 0:  # Show Logs
                     menu_win.clear()
                     del menu_win
                     self.show_logs_screen(job_name)
+                    return
+                elif selected_option == 1:  # Show NFS Logs
+                    menu_win.clear()
+                    del menu_win
+                    self.show_logs_screen(job_name, search_nfs=True)
                     return
                 else:  # Cancel
                     break
             elif key == 27:  # ESC
                 break
-            elif key in [ord('1'), ord('2'), ord('3')]:
-                selected_option = int(chr(key)) - 1
-                if key == ord('1'):  # Stop Job
-                    menu_win.clear()
-                    del menu_win
-                    if self.show_confirmation_dialog(job_name):
-                        self.show_notification(f"Job stopped: {self.truncate_text(job_name, 40)}")
-                    return
-                elif key == ord('2'):  # Show Logs
-                    menu_win.clear()
-                    del menu_win
-                    self.show_logs_screen(job_name)
-                    return
-                else:  # Cancel
-                    break
+            # elif key in [ord('1'), ord('2'), ord('3')]:
+            #     selected_option = int(chr(key)) - 1
+            #     if key == ord('1'):  # Stop Job
+            #         menu_win.clear()
+            #         del menu_win
+            #         if self.show_confirmation_dialog(job_name):
+            #             self.show_notification(f"Job stopped: {self.truncate_text(job_name, 40)}")
+            #         return
+            #     elif key == ord('2'):  # Show Logs
+            #         menu_win.clear()
+            #         del menu_win
+            #         self.show_logs_screen(job_name)
+            #         return
+            #     else:  # Cancel
+            #         break
         
         menu_win.clear()
         del menu_win
@@ -423,62 +420,81 @@ class JobMonitor:
                 del dialog_win
                 return False
                 
-    def show_logs_screen(self, job_name: str):
+    def show_logs_screen(self, job_name: str, search_nfs: bool=False):
         """Show the logs screen for a job."""
-        logs_content = [
-            f"Logs for: {job_name}",
-            "",
-            "[Mock log entry 1] Job started successfully",
-            "[Mock log entry 2] Loading model parameters...",
-            "[Mock log entry 3] GPU memory allocated: 8x80GB",
-            "[Mock log entry 4] Training progress: 45%",
-            "[Mock log entry 5] Current loss: 0.1234",
-            "[Mock log entry 6] Checkpoint saved",
-            "[Mock log entry 7] Validation accuracy: 87.3%",
-            "[Mock log entry 8] Learning rate adjusted: 0.001 -> 0.0008",
-            "[Mock log entry 9] Batch processing completed",
-            "[Mock log entry 10] Memory usage: 75%",
-            "[Mock log entry 11] Gradient norm: 1.234",
-            "[Mock log entry 12] Temperature scaled prediction",
-            "[Mock log entry 13] Model checkpoint #5 saved",
-            "[Mock log entry 14] Distributed training sync",
-            "[Mock log entry 15] Loss convergence detected",
-            "[Mock log entry 16] Evaluation metrics computed",
-            "[Mock log entry 17] Training step 10000 completed",
-            "[Mock log entry 18] Resource utilization optimal",
-            "[Mock log entry 19] This is a very long log entry that should wrap properly across multiple lines to demonstrate the text wrapping functionality in the logs screen",
-            "[Mock log entry 20] Another example of a long log entry: Model training epoch 50/100 completed with validation accuracy of 92.5% and training loss of 0.0012345",
-            "",
-            "...",
-            "",
-            "[Latest] Job running normally"
-        ]
+
+        num_of_logs = 1
+        logs_idx = 0
+
+        def load_nfs_config(idx):
+            logs = get_logs(job_name=job_name)
+            with open(logs[idx], "r") as f:
+                logs_content = f.read().splitlines()
+            return logs_content
+
+
+        if search_nfs:
+            logs_content = load_nfs_config(0)
+            num_of_logs = len(get_logs(job_name=job_name))
+        else:
+            logs_content = [
+                f"Logs for: {job_name}",
+                "",
+                "[Mock log entry 1] Job started successfully",
+                "[Mock log entry 2] Loading model parameters...",
+                "[Mock log entry 3] GPU memory allocated: 8x80GB",
+                "[Mock log entry 4] Training progress: 45%",
+                "[Mock log entry 5] Current loss: 0.1234",
+                "[Mock log entry 6] Checkpoint saved",
+                "[Mock log entry 7] Validation accuracy: 87.3%",
+                "[Mock log entry 8] Learning rate adjusted: 0.001 -> 0.0008",
+                "[Mock log entry 9] Batch processing completed",
+                "[Mock log entry 10] Memory usage: 75%",
+                "[Mock log entry 11] Gradient norm: 1.234",
+                "[Mock log entry 12] Temperature scaled prediction",
+                "[Mock log entry 13] Model checkpoint #5 saved",
+                "[Mock log entry 14] Distributed training sync",
+                "[Mock log entry 15] Loss convergence detected",
+                "[Mock log entry 16] Evaluation metrics computed",
+                "[Mock log entry 17] Training step 10000 completed",
+                "[Mock log entry 18] Resource utilization optimal",
+                "[Mock log entry 19] This is a very long log entry that should wrap properly across multiple lines to demonstrate the text wrapping functionality in the logs screen",
+                "[Mock log entry 20] Another example of a long log entry: Model training epoch 50/100 completed with validation accuracy of 92.5% and training loss of 0.0012345",
+                "",
+                "...",
+                "",
+                "[Latest] Job running normally"
+            ]
         
         scroll_pos = 0
         height, width = self.stdscr.getmaxyx()
-        
+        visible_lines = height - 4
+
         # Enable arrow keys for main screen while in logs mode
         self.stdscr.keypad(True)
         
         # Pre-process logs to handle wrapping using textwrap
-        wrapped_logs = []
-        for line in logs_content:
-            if line.strip() == "":
-                wrapped_logs.append("")
-            else:
-                wrapped_lines = self.wrap_text(line, width - 2)
-                wrapped_logs.extend(wrapped_lines)
         
-        visible_lines = height - 4
-        max_scroll = max(0, len(wrapped_logs) - visible_lines)
+        def wrap_log(logs_content):
+            wrapped_logs = []
+            for line in logs_content:
+                if line.strip() == "":
+                    wrapped_logs.append("")
+                else:
+                    wrapped_lines = self.wrap_text(line, width - 2)
+                    wrapped_logs.extend(wrapped_lines)
+            return wrapped_logs
+
+        wrapped_logs = wrap_log(logs_content)
         
         while True:
-            self.stdscr.clear()
+            self.stdscr.erase()
             
+            max_scroll = max(0, len(wrapped_logs) - visible_lines)
             # Header - use full width
             header = "Job Logs - Use ↑↓ to scroll, PgUp/PgDn for page, Home/End for top/bottom, ESC to close"
             self.stdscr.addstr(0, 0, header[:width-1], curses.color_pair(3) | curses.A_BOLD)
-            self.stdscr.addstr(1, 0, "="*(width-1), curses.color_pair(3))
+            self.stdscr.addstr(1, 0, "─"*(width-1), curses.color_pair(3))
             
             # Display logs with proper wrapping
             for i in range(visible_lines):
@@ -492,7 +508,8 @@ class JobMonitor:
                             pass
             
             # Footer - use full width
-            footer = f"Line {scroll_pos + 1}-{min(scroll_pos + visible_lines, len(wrapped_logs))} of {len(wrapped_logs)} (Original: {len(logs_content)} entries)"
+            footer = f"Line {scroll_pos + 1}-{min(scroll_pos + visible_lines, len(wrapped_logs))} of {len(wrapped_logs)} (Original: {len(logs_content)} entries) "
+            footer += f"Log path: {get_logs(job_name=job_name)[logs_idx]}"
             self.stdscr.addstr(height - 1, 1, footer[:width-2], curses.color_pair(6))
             
             self.stdscr.refresh()
@@ -513,6 +530,14 @@ class JobMonitor:
                 scroll_pos = 0
             elif key == curses.KEY_END:  # End - go to bottom
                 scroll_pos = max_scroll
+            elif key == curses.KEY_RIGHT:
+                logs_idx = min(num_of_logs - 1, logs_idx + 1)
+                logs_content = load_nfs_config(logs_idx)
+                wrapped_logs = wrap_log(logs_content)
+            elif key == curses.KEY_LEFT:
+                logs_idx = max(0, logs_idx - 1)
+                logs_content = load_nfs_config(logs_idx)
+                wrapped_logs = wrap_log(logs_content)
                 
     def show_notification(self, message: str):
         """Show a notification message."""
@@ -564,12 +589,8 @@ class JobMonitor:
 def main(stdscr):
     """Main function to run the job monitor."""
     app = JobMonitor(stdscr)
-    try:
-        app.run()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        curses.endwin()
+    app.run()
+
 
 
 if __name__ == "__main__":
