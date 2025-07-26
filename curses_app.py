@@ -205,8 +205,19 @@ class JobMonitor:
         visible_rows = height - start_row - 4  # Leave space for footer
         current_row = start_row + 2
         
+        required_lines = job_display_data[self.selected_job][1]
+        skip_lines = self.selected_job
+
+        for i in range(self.selected_job - 1, -1, -1):
+            wrapped_columns, max_lines = job_display_data[i]
+            if required_lines + max_lines + 10 < visible_rows:
+                skip_lines = i
+                required_lines += max_lines
+            else:
+                break
+
         for i in range(len(self.jobs_data)):
-            if i < self.scroll_offset:
+            if i < self.scroll_offset or i < skip_lines:
                 continue
             if current_row >= height - 2:  # Stop if we run out of space
                 break
@@ -214,6 +225,9 @@ class JobMonitor:
             wrapped_columns, max_lines = job_display_data[i]
             
             # Check if we have enough space for this job's rows
+            lines_left = height - 2 - current_row
+            wrapped_columns = wrapped_columns[:lines_left]
+            max_lines = min(max_lines, lines_left)
             if current_row + max_lines > height - 2:
                 break
             
@@ -290,6 +304,9 @@ class JobMonitor:
         total_gpu_num = max(1, self.gpu_total)
         used_gpus = min(self.gpu_used, total_gpu_num)
 
+        usage_text = f"{used_gpus} / {total_gpu_num} GPUs Used"
+
+        bar_width = min(width - 4 - len(usage_text) - len(allocation_name), 80)  # Max visual width, with padding
         used_ratio = used_gpus / total_gpu_num
         used_bar_len = int(bar_width * used_ratio)
 
@@ -307,9 +324,6 @@ class JobMonitor:
         self.stdscr.addstr(bar_y, cur_x, bar_str[:bar_width], curses.color_pair(4))
         cur_x += len(bar_str[:bar_width]) + 1
 
-        # Centered usage text
-        usage_text = f"{used_gpus} / {total_gpu_num} GPUs Used"
-        text_x = (width - len(usage_text)) // 2
         self.stdscr.addstr(bar_y, cur_x, usage_text, curses.color_pair(2))
 
     def draw_main_screen(self):
