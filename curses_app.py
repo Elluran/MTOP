@@ -5,10 +5,14 @@ import os
 import signal
 import sys
 import textwrap
+import time
 from typing import List, Dict, Any
 import logging
 
+import allocations
+from jobs import list_jobs
 from get_nfs_logs import get_logs
+from config import config as cfg
 
 logging.basicConfig(filename='debug.log', level=logging.DEBUG)
 
@@ -48,7 +52,25 @@ jobs_data = [
         "Created": "2025-07-11T13:18:03Z",
         "GPUs": 8,
         "Duration": "08:01:30",
-    }
+    },
+    {
+        "Job Name": "lm-mpi-job-cc1b888b-364e-4795-b876-df85ac09d13f",
+        "Status": "Running",
+        "Instance Type": "a100plus.8gpu.80vG.96C.1456G",
+        "Description": "TEST",
+        "Created": "2025-07-11T13:18:03Z",
+        "GPUs": 8,
+        "Duration": "08:01:30",
+    },
+    {
+        "Job Name": "lm-mpi-job-cc1b888b-364e-4795-b876-df85ac09d13f",
+        "Status": "Running",
+        "Instance Type": "a100plus.8gpu.80vG.96C.1456G",
+        "Description": "TEST",
+        "Created": "2025-07-11T13:18:03Z",
+        "GPUs": 8,
+        "Duration": "08:01:30",
+    },
 ] * 4
 
 
@@ -59,6 +81,7 @@ class JobMonitor:
         self.scroll_offset = 0
         self.setup_colors()
         self.setup_signal_handlers()
+        self.show_inactive_jobs = False
         
     def setup_colors(self):
         """Initialize color pairs for the interface."""
@@ -104,7 +127,17 @@ class JobMonitor:
         
         # Column headers
         headers = ["Job Name", "Status", "Description", "Created", "GPUs", "Instance Type", "Duration"]
-        
+
+        header_to_data_key = {
+            "Job Name": "job_name",
+            "Status": "status",
+            "Description": "job_desc",
+            "Created": "created_dt",
+            "GPUs": "gpu_count",
+            "Instance Type": "instance_type",
+            "Duration": "duration"
+        }
+
         # Calculate column widths to fit full width
         available_width = width - 3  # Leave 1 char margin on each side
         separators = len(headers) - 1  # Space between columns
@@ -112,7 +145,7 @@ class JobMonitor:
         
         # Fixed widths for columns that must not wrap (calculated from sample data)
         fixed_widths = {
-            "Status": 7,   # Status - "Running" fits in 8
+            "Status": 9,   # Status - "Running" fits in 8
             "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
             "Created": 19,  # Created - "2025-07-19T10:55:59Z" needs 19
             "GPUs": 4,   # GPUs - max expected is 4 chars
@@ -150,12 +183,12 @@ class JobMonitor:
         # Calculate how many rows each job might need (for wrapping)
         
         job_display_data = []
-        for job in jobs_data:
+        for job in self.jobs_data:
             # Handle text wrapping/truncation for each column
             wrapped_columns = []
             max_lines = 1
             for header in headers:
-                text = str(job[header])
+                text = str(job[header_to_data_key[header]])
                 col_width = col_widths[header]
 
                 if header in ["Job Name", "Description"]:
@@ -172,7 +205,7 @@ class JobMonitor:
         visible_rows = height - start_row - 4  # Leave space for footer
         current_row = start_row + 2
         
-        for i in range(len(jobs_data)):
+        for i in range(len(self.jobs_data)):
             if i < self.scroll_offset:
                 continue
             if current_row >= height - 2:  # Stop if we run out of space
@@ -217,6 +250,10 @@ class JobMonitor:
                     elif headers[col_idx] == "Status":
                         if text == "Running":
                             color = curses.color_pair(1) if i == self.selected_job else curses.color_pair(4)
+                        elif text == "Failed":
+                            color = curses.color_pair(1) if i == self.selected_job else curses.color_pair(5)
+                        elif text == "Stopped":
+                            color = curses.color_pair(1) if i == self.selected_job else curses.color_pair(2) | curses.A_DIM
 
                     if current_row + row_offset < height - 1 and x + len(display_text) < width - 1:
                         try:
@@ -231,20 +268,27 @@ class JobMonitor:
     def draw_footer(self):
         """Draw the footer with GPU total and instructions."""
         height, width = self.stdscr.getmaxyx()
-        total_gpus = sum(job['GPUs'] for job in jobs_data)
+        total_gpus = sum(job['GPUs'] for job in self.jobs_data)
         footer_text = f"Total GPUs: {total_gpus} | ↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
         self.stdscr.addstr(height - 2, 1, footer_text[:width-2], curses.color_pair(6))
 
-    def draw_gpu_usage(self, total_gpu_num: int, used_gpus: int, allocation_name: str = None):
+    def draw_gpu_usage(self):
         """Draw a horizontal GPU usage bar."""
+        allocation_name="alloc-sberdevices-symformer-h100-sr008"
         height, width = self.stdscr.getmaxyx()
         bar_width = min(width - 4, 80)  # Max visual width, with padding
         bar_y = 4  # Draw near the top
         # bar_x = (width - bar_width) // 2
 
+        if self.gpu_total == 0:
+            text = "Fetching gpus info"
+            dots = "." * (int(time.time() * 1.2) % 4)
+            self.stdscr.addstr(bar_y, 1, text + dots, curses.color_pair(2))
+            return
+
         # Prevent divide-by-zero
-        total_gpu_num = max(1, total_gpu_num)
-        used_gpus = min(used_gpus, total_gpu_num)
+        total_gpu_num = max(1, self.gpu_total)
+        used_gpus = min(self.gpu_used, total_gpu_num)
 
         used_ratio = used_gpus / total_gpu_num
         used_bar_len = int(bar_width * used_ratio)
@@ -272,15 +316,15 @@ class JobMonitor:
         """Draw the main screen with job list."""
         self.stdscr.erase()
         self.draw_header()
-        self.draw_gpu_usage(total_gpu_num=300, used_gpus=284, allocation_name="alloc-sberdevices-symformer-h100-sr008")
+        self.draw_gpu_usage()
         self.draw_job_list()
         # self.draw_footer()
         self.stdscr.refresh()
         
     def show_action_menu(self):
         """Show the action menu for selected job."""
-        job = jobs_data[self.selected_job]
-        job_name = job["Job Name"]
+        job = self.jobs_data[self.selected_job]
+        job_name = job["job_name"]
         
         height, width = self.stdscr.getmaxyx()
         menu_width = min(60, width - 4)
@@ -304,10 +348,6 @@ class JobMonitor:
         selected_option = 0
         
         while True:
-            # Clear previous options
-            # for i in range(len(options)):
-            #     menu_win.addstr(5 + i, 2, " " * (menu_width - 4))
-            
             # Draw options
             for i, option in enumerate(options):
                 color = curses.color_pair(1) if i == selected_option else curses.color_pair(2)
@@ -566,10 +606,31 @@ class JobMonitor:
     def run(self):
         """Main application loop."""
         curses.curs_set(0)  # Hide cursor
-        self.stdscr.keypad(True)  # Enable special keys
-        self.stdscr.nodelay(False)  # Blocking input
+        self.stdscr.nodelay(True)          # non-blocking input
+        self.stdscr.timeout(200)
 
         while True:
+            if self.show_inactive_jobs:
+                status = []
+            else:
+                status = ["Running", "Pending", "Completing"]
+            
+            self.jobs_data = list_jobs(
+                api_key=cfg.workspace_api_key, 
+                workspace_id=cfg.workspace_id,
+                region=cfg.region,
+                status=status
+            )["jobs"]
+
+            alloc_status = allocations.get_allocation_status()
+            if alloc_status:
+                gpu = alloc_status["gpu"]
+                self.gpu_total = int(gpu["all"])
+                self.gpu_used = int(gpu["current"])
+            else:
+                self.gpu_total = 0
+                self.gpu_used = 0
+
             self.draw_main_screen()
 
             key = self.stdscr.getch()
@@ -580,10 +641,12 @@ class JobMonitor:
                 break
             elif key == curses.KEY_UP and self.selected_job > 0:
                 self.selected_job -= 1
-            elif key == curses.KEY_DOWN and self.selected_job < len(jobs_data) - 1:
+            elif key == curses.KEY_DOWN and self.selected_job < len(self.jobs_data) - 1:
                 self.selected_job += 1
             elif key == ord('\n') or key == curses.KEY_ENTER:
                 self.show_action_menu()
+            elif key == ord('\t'):
+                self.show_inactive_jobs = not self.show_inactive_jobs
 
 
 def main(stdscr):

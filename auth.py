@@ -1,7 +1,15 @@
+import os
+import time
+import json
+
 import requests
 
+from config import config as cfg
 
-def auth(client_id: str, client_secret: str):
+TOKEN_FILE = 'token.json'
+
+
+def auth():
     """
     Authenticate a service account and obtain an access token.
 
@@ -13,6 +21,9 @@ def auth(client_id: str, client_secret: str):
     Returns:
         dict: Dictionary containing either the token or error details.
     """
+    client_id = cfg.client_id 
+    client_secret = cfg.client_secret
+    
     url = "https://api.ai.cloud.ru/public/v2/service_auth"
     payload = {
         "client_id": client_id,
@@ -49,3 +60,34 @@ def auth(client_id: str, client_secret: str):
             "error_message": str(e),
             "status_code": None
         }
+
+
+def get_token():
+    # Check if token file exists
+    if os.path.exists(TOKEN_FILE):
+        with open(TOKEN_FILE, 'r') as f:
+            try:
+                token_data = json.load(f)
+                expires_at = token_data.get('expires_at', 0)
+                if time.time() < expires_at:
+                    return token_data['access_token']
+            except (json.JSONDecodeError, KeyError):
+                pass  # Fall through to re-authenticate on error
+
+    # If token is missing or expired
+    response = auth()
+    if response['status'] == 'ok' and 'token' in response:
+        access_token = response['token']['access_token']
+        expires_in = response['token']['expires_in']
+        expires_at = time.time() + expires_in
+
+        # Save token and expiry time to file
+        with open(TOKEN_FILE, 'w') as f:
+            json.dump({
+                'access_token': access_token,
+                'expires_at': expires_at
+            }, f)
+
+        return access_token
+    else:
+        raise Exception(f"Authentication failed: {response.get('error_message', 'Unknown error')}")

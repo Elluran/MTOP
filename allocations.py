@@ -1,5 +1,9 @@
 import requests
 
+from auth import get_token
+from config import config as cfg
+from utils import cached_background_thread, cooldown
+
 def get_allocations(access_token: str, api_key: str, workspace_id: str):
     """
     Get a list of allocations for the specified workspace.
@@ -50,12 +54,9 @@ def get_allocations(access_token: str, api_key: str, workspace_id: str):
         }
 
 
-def get_allocation_status(
-    allocation_id: str,
-    access_token: str,
-    api_key: str,
-    workspace_id: str
-):
+@cooldown(interval=20, skip_waiting_if_none=True)
+@cached_background_thread()
+def get_allocation_status():
     """
     Get the resource utilization status of an allocation.
 
@@ -69,12 +70,13 @@ def get_allocation_status(
     Returns:
         dict: Utilization metrics or error details.
     """
-    url = f"https://api.ai.cloud.ru/public/v2/allocations/{allocation_id}/resources_status"
+    access_token = get_token()
 
+    url = f"https://api.ai.cloud.ru/public/v2/allocations/{cfg.allocation_id}/resources_status"
     headers = {
         "Authorization": f"Bearer {access_token}",
-        "x-api-key": api_key,
-        "x-workspace-id": workspace_id
+        "x-api-key": cfg.workspace_api_key,
+        "x-workspace-id": cfg.workspace_id
     }
 
     try:

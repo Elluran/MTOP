@@ -1,7 +1,10 @@
 import requests
+from auth import get_token
+from utils import cooldown
 
+
+@cooldown(interval=10)
 def list_jobs(
-    access_token: str,
     api_key: str,
     workspace_id: str,
     region: str = "DGX2-MT",
@@ -27,6 +30,7 @@ def list_jobs(
     Returns:
         dict: Dictionary containing jobs or error details.
     """
+    access_token = get_token()
     url = "https://api.ai.cloud.ru/public/v2/jobs"
     
     headers = {
