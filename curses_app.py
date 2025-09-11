@@ -14,7 +14,7 @@ from cloud.jobs import list_jobs, delete_job
 from get_nfs_logs import get_logs
 from config import config as cfg
 
-logging.basicConfig(filename='debug.log', level=logging.DEBUG)
+logging.basicConfig(filename='debug.log', level=logging.INFO)
 
 jobs_data = [
     {
@@ -483,13 +483,15 @@ class JobMonitor:
 
         def load_nfs_config(idx):
             logs = get_logs(job_name=job_name)
+            if len(logs) == 0:
+                return ["No logs were found on NFS for this job"], "None"
             with open(logs[idx], "r") as f:
                 logs_content = f.read().splitlines()
-            return logs_content
+            return logs_content, logs[idx]
 
 
         if search_nfs:
-            logs_content = load_nfs_config(0)
+            logs_content, logs_path = load_nfs_config(0)
             num_of_logs = len(get_logs(job_name=job_name))
         else:
             logs_content = [
@@ -532,7 +534,9 @@ class JobMonitor:
         
         def wrap_log(logs_content):
             wrapped_logs = []
+            logging.info("")
             for line in logs_content:
+                logging.info(line)
                 if line.strip() == "":
                     wrapped_logs.append("")
                 else:
@@ -564,7 +568,8 @@ class JobMonitor:
             
             # Footer - use full width
             footer = f"Line {scroll_pos + 1}-{min(scroll_pos + visible_lines, len(wrapped_logs))} of {len(wrapped_logs)} (Original: {len(logs_content)} entries) "
-            footer += f"Log path: {get_logs(job_name=job_name)[logs_idx]}"
+
+            footer += f"Log path: {logs_path}"
             self.stdscr.addstr(height - 1, 1, footer[:width-2], curses.color_pair(6))
             
             self.stdscr.refresh()
@@ -587,11 +592,11 @@ class JobMonitor:
                 scroll_pos = max_scroll
             elif key == curses.KEY_RIGHT:
                 logs_idx = min(num_of_logs - 1, logs_idx + 1)
-                logs_content = load_nfs_config(logs_idx)
+                logs_content, logs_path = load_nfs_config(logs_idx)
                 wrapped_logs = wrap_log(logs_content)
             elif key == curses.KEY_LEFT:
                 logs_idx = max(0, logs_idx - 1)
-                logs_content = load_nfs_config(logs_idx)
+                logs_content, logs_path = load_nfs_config(logs_idx)
                 wrapped_logs = wrap_log(logs_content)
                 
     def show_notification(self, message: str):
