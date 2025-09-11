@@ -9,8 +9,8 @@ import time
 from typing import List, Dict, Any
 import logging
 
-import allocations
-from jobs import list_jobs
+from cloud import allocations
+from cloud.jobs import list_jobs
 from get_nfs_logs import get_logs
 from config import config as cfg
 

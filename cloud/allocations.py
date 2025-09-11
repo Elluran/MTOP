@@ -1,60 +1,35 @@
 import requests
-from auth import get_token
-from utils import cooldown
 
+from .auth import get_token
+from config import config as cfg
+from utils import cached_background_thread, cooldown
 
-@cooldown(interval=10)
-def list_jobs(
-    api_key: str,
-    workspace_id: str,
-    region: str = "DGX2-MT",
-    allocation_name: str = None,
-    status: list = None,
-    offset: int = 0,
-    limit: int = 20
-):
+def get_allocations(access_token: str, api_key: str, workspace_id: str):
     """
-    List jobs in a specified region.
+    Get a list of allocations for the specified workspace.
 
     Args:
-        access_token (str): Bearer token obtained via service_auth.
-        api_key (str): User API access key (x-api-key).
+        access_token (str): Bearer token from service_auth.
+        api_key (str): API key for the user's workspace.
         workspace_id (str): Workspace ID (x-workspace-id).
-        base_url (str): API base URL.
-        region (str): Region name. Default is "DGX2-MT".
-        allocation_name (str, optional): Allocation name to filter by.
-        status (list, optional): List of job statuses to filter.
-        offset (int): Number of items to skip. Default is 0.
-        limit (int): Maximum number of items to return. Default is 6000.
+        base_url (str): Base URL for the API.
 
     Returns:
-        dict: Dictionary containing jobs or error details.
+        list or dict: List of allocations on success, or error information.
     """
-    access_token = get_token()
-    url = "https://api.ai.cloud.ru/public/v2/jobs"
+    url = "https://api.ai.cloud.ru/public/v2/allocations"
     
     headers = {
         "Authorization": f"Bearer {access_token}",
         "x-api-key": api_key,
         "x-workspace-id": workspace_id
     }
-    
-    params = {
-        "region": region,
-        "offset": offset,
-        "limit": limit
-    }
-
-    if allocation_name:
-        params["allocation_name"] = allocation_name
-    if status:
-        params["status"] = status
 
     try:
-        response = requests.get(url, headers=headers, params=params)
+        response = requests.get(url, headers=headers)
         if response.status_code == 200:
-            return response.json()
-        elif response.status_code in [401, 429, 500]:
+            return response.json()  # Expected to be a list of allocations
+        elif response.status_code in [401, 429]:
             return {
                 "error_code": response.json().get("error_code"),
                 "error_message": response.json().get("error_message"),
@@ -79,47 +54,46 @@ def list_jobs(
         }
 
 
-def delete_job(
-    job_name: str,
-    region: str,
-    access_token: str,
-    api_key: str,
-    workspace_id: str,
-):
+@cooldown(interval=20, skip_waiting_if_none=True)
+@cached_background_thread()
+def get_allocation_status():
     """
-    Delete a job by its name and region.
+    Get the resource utilization status of an allocation.
 
     Args:
-        job_name (str): Name of the job to delete.
-        region (str): Region where the job was submitted.
+        allocation_id (str): ID of the allocation to check.
         access_token (str): Bearer token for authorization.
         api_key (str): API key for the user's workspace.
         workspace_id (str): Workspace ID (x-workspace-id).
-        base_url (str): Base URL of the API.
+        base_url (str): Base URL for the API.
 
     Returns:
-        dict: Deletion confirmation or error information.
+        dict: Utilization metrics or error details.
     """
-    url = f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}"
+    access_token = get_token()
+
+    url = f"https://api.ai.cloud.ru/public/v2/allocations/{cfg.allocation_id}/resources_status"
     headers = {
         "Authorization": f"Bearer {access_token}",
-        "x-api-key": api_key,
-        "x-workspace-id": workspace_id
-    }
-    params = {
-        "region": region
+        "x-api-key": cfg.workspace_api_key,
+        "x-workspace-id": cfg.workspace_id
     }
 
     try:
-        response = requests.delete(url, headers=headers, params=params)
-        
+        response = requests.get(url, headers=headers)
+
         if response.status_code == 200:
             return response.json()
-        elif response.status_code in [401, 429, 500]:
+        elif response.status_code in [401, 429]:
             return {
                 "error_code": response.json().get("error_code"),
                 "error_message": response.json().get("error_message"),
                 "status_code": response.status_code
+            }
+        elif response.status_code == 404:
+            return {
+                "detail": response.json().get("detail", "Allocation not found."),
+                "status_code": 404
             }
         elif response.status_code == 422:
             return {
