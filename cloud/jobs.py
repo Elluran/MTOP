@@ -82,7 +82,6 @@ def list_jobs(
 def delete_job(
     job_name: str,
     region: str,
-    access_token: str,
     api_key: str,
     workspace_id: str,
 ):
@@ -101,6 +100,9 @@ def delete_job(
         dict: Deletion confirmation or error information.
     """
     url = f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}"
+
+    access_token = get_token()
+
     headers = {
         "Authorization": f"Bearer {access_token}",
         "x-api-key": api_key,

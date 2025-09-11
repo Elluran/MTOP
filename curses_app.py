@@ -10,7 +10,7 @@ from typing import List, Dict, Any
 import logging
 
 from cloud import allocations
-from cloud.jobs import list_jobs
+from cloud.jobs import list_jobs, delete_job
 from get_nfs_logs import get_logs
 from config import config as cfg
 
@@ -381,7 +381,8 @@ class JobMonitor:
                     menu_win.clear()
                     del menu_win
                     if self.show_confirmation_dialog(job_name):
-                        self.show_notification(f"Job stopped: {self.truncate_text(job_name, 40)}")
+                        delete_job(job_name, cfg.region, cfg.workspace_api_key, cfg.workspace_id)
+                        # self.show_notification(f"Job stopped: {self.truncate_text(job_name, 40)}")
                     return
                 elif selected_option == 0:  # Show Logs
                     menu_win.clear()
