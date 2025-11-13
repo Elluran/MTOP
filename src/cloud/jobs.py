@@ -11,7 +11,7 @@ def list_jobs(
     allocation_name: str = None,
     status: list = None,
     offset: int = 0,
-    limit: int = 20
+    limit: int = 20,
 ):
     """
     List jobs in a specified region.
@@ -32,18 +32,14 @@ def list_jobs(
     """
     access_token = get_token()
     url = "https://api.ai.cloud.ru/public/v2/jobs"
-    
+
     headers = {
         "Authorization": f"Bearer {access_token}",
         "x-api-key": api_key,
-        "x-workspace-id": workspace_id
+        "x-workspace-id": workspace_id,
     }
-    
-    params = {
-        "region": region,
-        "offset": offset,
-        "limit": limit
-    }
+
+    params = {"region": region, "offset": offset, "limit": limit}
 
     if allocation_name:
         params["allocation_name"] = allocation_name
@@ -58,25 +54,18 @@ def list_jobs(
             return {
                 "error_code": response.json().get("error_code"),
                 "error_message": response.json().get("error_message"),
-                "status_code": response.status_code
+                "status_code": response.status_code,
             }
         elif response.status_code == 422:
-            return {
-                "detail": response.json().get("detail"),
-                "status_code": 422
-            }
+            return {"detail": response.json().get("detail"), "status_code": 422}
         else:
             return {
                 "error_code": -1,
                 "error_message": "Unexpected response from server.",
-                "status_code": response.status_code
+                "status_code": response.status_code,
             }
     except requests.exceptions.RequestException as e:
-        return {
-            "error_code": -1,
-            "error_message": str(e),
-            "status_code": None
-        }
+        return {"error_code": -1, "error_message": str(e), "status_code": None}
 
 
 def delete_job(
@@ -106,38 +95,29 @@ def delete_job(
     headers = {
         "Authorization": f"Bearer {access_token}",
         "x-api-key": api_key,
-        "x-workspace-id": workspace_id
+        "x-workspace-id": workspace_id,
     }
-    params = {
-        "region": region
-    }
+    params = {"region": region}
 
     try:
         response = requests.delete(url, headers=headers, params=params)
-        
+
         if response.status_code == 200:
             return response.json()
         elif response.status_code in [401, 429, 500]:
             return {
                 "error_code": response.json().get("error_code"),
                 "error_message": response.json().get("error_message"),
-                "status_code": response.status_code
+                "status_code": response.status_code,
             }
         elif response.status_code == 422:
-            return {
-                "detail": response.json().get("detail"),
-                "status_code": 422
-            }
+            return {"detail": response.json().get("detail"), "status_code": 422}
         else:
             return {
                 "error_code": -1,
                 "error_message": "Unexpected response from server.",
-                "status_code": response.status_code
+                "status_code": response.status_code,
             }
 
     except requests.exceptions.RequestException as e:
-        return {
-            "error_code": -1,
-            "error_message": str(e),
-            "status_code": None
-        }
+        return {"error_code": -1, "error_message": str(e), "status_code": None}

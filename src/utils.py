@@ -4,6 +4,7 @@ import time
 from functools import wraps
 from typing import Any, Callable
 
+
 def cooldown(interval=5, skip_waiting_if_none=False):
     def decorator(func):
         cache = {}
@@ -25,7 +26,9 @@ def cooldown(interval=5, skip_waiting_if_none=False):
             return cached_value
 
         return wrapper
+
     return decorator
+
 
 def cached_background_thread():
     def decorator(func: Callable):
