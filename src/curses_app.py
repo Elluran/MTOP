@@ -6,7 +6,7 @@ import signal
 import sys
 import textwrap
 import time
-from typing import List, Dict, Any
+from typing import List
 import logging
 
 from cloud import allocations
