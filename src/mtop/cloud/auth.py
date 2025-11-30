@@ -4,7 +4,7 @@ import json
 
 import requests
 
-from config import config as cfg
+from mtop.config import config as cfg
 
 TOKEN_FILE = "token.json"
 

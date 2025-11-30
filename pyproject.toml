@@ -3,8 +3,11 @@ name = "mtop"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "requests>=2.32.5",
     "toml>=0.10.2",
 ]
+
+[project.scripts]
+mtop = "mtop.curses_app:main_wrapper"

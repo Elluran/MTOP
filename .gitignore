@@ -2,3 +2,4 @@ __pycache__
 creds.toml
 token.json
 .ipynb_checkpoints
+*.egg-info

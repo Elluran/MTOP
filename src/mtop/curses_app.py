@@ -9,10 +9,10 @@ import time
 from typing import List
 import logging
 
-from cloud import allocations
-from cloud.jobs import list_jobs, delete_job
-from get_nfs_logs import get_logs
-from config import config as cfg
+from mtop.cloud import allocations
+from mtop.cloud.jobs import list_jobs, delete_job
+from .get_nfs_logs import get_logs
+from .config import config as cfg
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -695,10 +695,14 @@ def main(stdscr):
     app.run()
 
 
-if __name__ == "__main__":
+def main_wrapper():
     try:
         os.environ.setdefault("ESCDELAY", "25")
         curses.wrapper(main)
     except KeyboardInterrupt:
         print("\nExiting...")
         sys.exit(0)
+
+
+if __name__ == "__main__":
+    main_wrapper()
