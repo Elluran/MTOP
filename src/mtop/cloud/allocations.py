@@ -72,31 +72,13 @@ def get_allocation_status():
         "x-api-key": cfg.workspace_api_key,
         "x-workspace-id": cfg.workspace_id,
     }
-
+    
     try:
         response = requests.get(url, headers=headers)
-
         if response.status_code == 200:
             return response.json()
-        elif response.status_code in [401, 429]:
-            return {
-                "error_code": response.json().get("error_code"),
-                "error_message": response.json().get("error_message"),
-                "status_code": response.status_code,
-            }
-        elif response.status_code == 404:
-            return {
-                "detail": response.json().get("detail", "Allocation not found."),
-                "status_code": 404,
-            }
-        elif response.status_code == 422:
-            return {"detail": response.json().get("detail"), "status_code": 422}
         else:
-            return {
-                "error_code": -1,
-                "error_message": "Unexpected response from server.",
-                "status_code": response.status_code,
-            }
+            return None
+    except requests.exceptions.RequestException:
+        return None
 
-    except requests.exceptions.RequestException as e:
-        return {"error_code": -1, "error_message": str(e), "status_code": None}
