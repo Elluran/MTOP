@@ -16,63 +16,6 @@ from config import config as cfg
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
-jobs_data = [
-    {
-        "Job Name": "lm-mpi-job-8d478809-77d0-48df-8018-a9a8d5e8f90f",
-        "Status": "Running",
-        "Instance Type": "a100plus.8gpu.80vG.96C.1456G",
-        "Description": "ysshakhvalieva | OBM | reasoning gigar-38B-dpo-ace_math_triplets_shuffle-beta_05 175ba",
-        "Created": "2025-07-19T10:55:59Z",
-        "GPUs": 8,
-        "Duration": "00:03:42",
-    },
-    {
-        "Job Name": "lm-mpi-job-919abf5b-83c6-4802-8cb6-e23289c4ab61",
-        "Status": "Running",
-        "Instance Type": "a100plus.8gpu.80vG.96C.1456G",
-        "Description": "ysshakhvalieva | OBM | reasoning gigar-38B-dpo-ace_math_triplets_shuffle-beta_05 50ba",
-        "Created": "2025-07-19T10:53:59Z",
-        "GPUs": 8,
-        "Duration": "00:03:54",
-    },
-    {
-        "Job Name": "lm-mpi-job-5b10169f-622c-48b7-8f47-77bb1c277256",
-        "Status": "Running",
-        "Instance Type": "a100plus.8gpu.80vG.96C.1456G",
-        "Description": "titovdyu | wmcore inference",
-        "Created": "2025-07-17T07:38:50Z",
-        "GPUs": 8,
-        "Duration": "02:07:07",
-    },
-    {
-        "Job Name": "lm-mpi-job-0ac41be6-3e15-40c9-a3d6-3cbdab6b1ba2",
-        "Status": "Running",
-        "Instance Type": "a100plus.8gpu.80vG.96C.1456G",
-        "Description": "iafedorova | OBM | Giga2RPRO-38b-131k-v28_2-v3_dpo_masked_stem_triplets_w_cycles_shuffle_250",
-        "Created": "2025-07-11T13:18:03Z",
-        "GPUs": 8,
-        "Duration": "08:01:30",
-    },
-    {
-        "Job Name": "lm-mpi-job-cc1b888b-364e-4795-b876-df85ac09d13f",
-        "Status": "Running",
-        "Instance Type": "a100plus.8gpu.80vG.96C.1456G",
-        "Description": "TEST",
-        "Created": "2025-07-11T13:18:03Z",
-        "GPUs": 8,
-        "Duration": "08:01:30",
-    },
-    {
-        "Job Name": "lm-mpi-job-cc1b888b-364e-4795-b876-df85ac09d13f",
-        "Status": "Running",
-        "Instance Type": "a100plus.8gpu.80vG.96C.1456G",
-        "Description": "TEST",
-        "Created": "2025-07-11T13:18:03Z",
-        "GPUs": 8,
-        "Duration": "08:01:30",
-    },
-] * 4
-
 
 class JobMonitor:
     def __init__(self, stdscr):
