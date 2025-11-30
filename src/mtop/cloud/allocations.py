@@ -72,7 +72,7 @@ def get_allocation_status():
         "x-api-key": cfg.workspace_api_key,
         "x-workspace-id": cfg.workspace_id,
     }
-    
+
     try:
         response = requests.get(url, headers=headers)
         if response.status_code == 200:
@@ -81,4 +81,3 @@ def get_allocation_status():
             return None
     except requests.exceptions.RequestException:
         return None
-
