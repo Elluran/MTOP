@@ -4,15 +4,14 @@ import curses
 import os
 import signal
 import sys
-import textwrap
 import time
-from typing import List
 import logging
 
 from mtop.cloud import allocations
 from mtop.cloud.jobs import list_jobs, delete_job
 from .get_nfs_logs import get_logs
 from .config import config as cfg
+from .text_utils import wrap_text
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -43,20 +42,6 @@ class JobMonitor:
             sys.exit(0)
 
         signal.signal(signal.SIGINT, signal_handler)
-
-    def wrap_text(self, text: str, width: int) -> List[str]:
-        """Wrap text using textwrap module."""
-        if not text:
-            return [""]
-        return textwrap.wrap(
-            text, width=width, break_long_words=True, break_on_hyphens=True
-        )
-
-    def truncate_text(self, text: str, width: int) -> str:
-        """Truncate text to fit within width, adding ellipsis if needed."""
-        if len(text) <= width:
-            return text
-        return text[: width - 3] + "..."
 
     def draw_header(self):
         """Draw the application header."""
@@ -152,7 +137,7 @@ class JobMonitor:
                 col_width = col_widths[header]
 
                 if header in ["Job Name", "Description"]:
-                    wrapped_lines = self.wrap_text(text, col_width)
+                    wrapped_lines = wrap_text(text, col_width)
                 else:
                     wrapped_lines = [text]
 
@@ -352,7 +337,7 @@ class JobMonitor:
         menu_win.box()
 
         # Title
-        wrapped_name = self.wrap_text(job_name, menu_width - 4)
+        wrapped_name = wrap_text(job_name, menu_width - 4)
         menu_win.addstr(
             1, 2, "Select action for:", curses.color_pair(3) | curses.A_BOLD
         )
@@ -393,7 +378,7 @@ class JobMonitor:
                             cfg.workspace_api_key,
                             cfg.workspace_id,
                         )
-                        # self.show_notification(f"Job stopped: {self.truncate_text(job_name, 40)}")
+                        # self.show_notification(f"Job stopped: {truncate_text(job_name, 40)}")
                     return
                 elif selected_option == 0:  # Show Logs
                     menu_win.clear()
@@ -415,7 +400,7 @@ class JobMonitor:
             #         menu_win.clear()
             #         del menu_win
             #         if self.show_confirmation_dialog(job_name):
-            #             self.show_notification(f"Job stopped: {self.truncate_text(job_name, 40)}")
+            #             self.show_notification(f"Job stopped: {truncate_text(job_name, 40)}")
             #         return
             #     elif key == ord('2'):  # Show Logs
             #         menu_win.clear()
@@ -446,7 +431,7 @@ class JobMonitor:
             1, 2, "Confirm Stop Job", curses.color_pair(5) | curses.A_BOLD
         )
 
-        wrapped_name = self.wrap_text(job_name, dialog_width - 4)
+        wrapped_name = wrap_text(job_name, dialog_width - 4)
         dialog_win.addstr(3, 2, "Are you sure you want to stop:", curses.color_pair(2))
         for i, line in enumerate(wrapped_name[:2]):
             dialog_win.addstr(4 + i, 2, line, curses.color_pair(2))
@@ -556,7 +541,7 @@ class JobMonitor:
                 if line.strip() == "":
                     wrapped_logs.append("")
                 else:
-                    wrapped_lines = self.wrap_text(line, width - 2)
+                    wrapped_lines = wrap_text(line, width - 2)
                     wrapped_logs.extend(wrapped_lines)
             return wrapped_logs
 
@@ -632,7 +617,7 @@ class JobMonitor:
         msg_win.box()
 
         msg_win.addstr(1, 2, "Notification", curses.color_pair(4) | curses.A_BOLD)
-        wrapped_msg = self.wrap_text(message, msg_width - 4)
+        wrapped_msg = wrap_text(message, msg_width - 4)
         for i, line in enumerate(wrapped_msg[:2]):
             msg_win.addstr(2 + i, 2, line, curses.color_pair(2))
 
