@@ -1,0 +1,216 @@
+import curses
+import logging
+from mtop.text_utils import wrap_text
+
+
+def get_status_color(status, is_selected, default):
+    if status == "Running":
+        return curses.color_pair(1) if is_selected else curses.color_pair(4)
+    elif status == "Failed":
+        return curses.color_pair(1) if is_selected else curses.color_pair(5)
+    elif status == "Stopped":
+        return (
+            curses.color_pair(1) if is_selected else curses.color_pair(2) | curses.A_DIM
+        )
+    else:
+        return default
+
+
+def draw_separator_line(stdscr, start_row, available_width):
+    stdscr.addstr(start_row, 1, "─" * available_width)
+
+
+def draw_header(stdscr, headers, start_row, col_widths, available_width):
+    draw_separator_line(stdscr, start_row, available_width)
+    start_row += 1
+
+    # Draw headers
+    x = 1
+    for header in headers:
+        col_width = col_widths[header]
+        stdscr.addstr(
+            start_row, x, header[:col_width], curses.color_pair(3) | curses.A_BOLD
+        )
+        x += col_width + 1
+
+    # Draw separator line
+    draw_separator_line(stdscr, start_row + 1, available_width)
+    return start_row
+
+
+def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
+    """Draw the list of jobs."""
+    height, width = stdscr.getmaxyx()
+    current_row = 7
+
+    # Column headers
+    headers = [
+        "Job Name",
+        "Status",
+        "Description",
+        "Created",
+        "GPUs",
+        "Instance Type",
+        "Duration",
+    ]
+
+    header_to_data_key = {
+        "Job Name": "job_name",
+        "Status": "status",
+        "Description": "job_desc",
+        "Created": "created_dt",
+        "GPUs": "gpu_count",
+        "Instance Type": "instance_type",
+        "Duration": "duration",
+    }
+
+    # Calculate column widths to fit full width
+    available_width = width - 3  # Leave 1 char margin on each side
+    separators = len(headers) - 1  # Space between columns
+    usable_width = available_width - separators
+
+    # Fixed widths for columns that must not wrap (calculated from sample data)
+    fixed_widths = {
+        "Status": 9,  # Status - "Running" fits in 8
+        "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
+        "Created": 19,  # Created - "2025-07-19T10:55:59Z" needs 19
+        "GPUs": 4,  # GPUs - max expected is 4 chars
+        "Duration": 8,  # Duration - "00:03:42" needs 8, could be longer for days
+    }
+
+    # Calculate remaining width for Job Name and Description
+    fixed_total = sum(fixed_widths.values())
+    remaining_width = usable_width - fixed_total
+
+    # Distribute remaining width between Job Name (index 0) and Description (index 3)
+    # Give more space to Job Name since it's typically longer
+    job_name_width = min(max(20, remaining_width * 50 // 100), 47)
+    description_width = max(15, remaining_width - job_name_width)  # Rest to description
+
+    col_widths = dict(**fixed_widths)
+    col_widths["Job Name"] = job_name_width
+    col_widths["Description"] = description_width
+
+    current_row = draw_header(stdscr, headers, current_row, col_widths, available_width)
+
+    # Calculate how many rows each job might need (for wrapping)
+
+    job_display_data = []
+    for job in jobs_data:
+        # Handle text wrapping/truncation for each column
+        wrapped_columns = []
+        max_lines = 1
+        for header in headers:
+            text = str(job[header_to_data_key[header]])
+            col_width = col_widths[header]
+
+            if header in ["Job Name", "Description"]:
+                wrapped_lines = wrap_text(text, col_width)
+            else:
+                wrapped_lines = [text]
+
+            wrapped_columns.append(wrapped_lines)
+            max_lines = max(max_lines, len(wrapped_lines))
+
+        job_display_data.append((wrapped_columns, max_lines))
+
+    # Draw job data with proper wrapping
+    visible_rows = height - current_row - 4  # Leave space for footer
+    current_row = current_row + 2
+
+    required_lines = job_display_data[selected_job][1]
+    skip_lines = selected_job
+
+    for i in range(selected_job - 1, -1, -1):
+        wrapped_columns, max_lines = job_display_data[i]
+        if required_lines + max_lines < visible_rows:
+            skip_lines = i
+            required_lines += max_lines + 1
+        else:
+            break
+
+    for job_idx in range(len(jobs_data)):
+        if job_idx < scroll_offset or job_idx < skip_lines:
+            continue
+        # if current_row >= height - 2:  # Stop if we run out of space
+        #     break
+
+        wrapped_columns, max_lines = job_display_data[job_idx]
+
+        # Check if we have enough space for this job's rows
+        lines_left = max(height - current_row, 0)
+        wrapped_columns = [col[:lines_left] for col in wrapped_columns]
+        max_lines = min(max_lines, lines_left)
+        if current_row + max_lines > height - 2:
+            break
+
+        # Highlight selected job
+        color = curses.color_pair(1) if job_idx == selected_job else curses.color_pair(2)
+
+        # Clear all rows for this job
+        for row_offset in range(max_lines):
+            if current_row + row_offset < height - 1:
+                try:
+                    stdscr.addstr(current_row + row_offset, 1, " " * (width - 2), color)
+                except curses.error:
+                    pass
+        
+        
+        # logging.info(f"{max_lines=}")
+        # Draw wrapped content for each column
+        for row_offset in range(max_lines):
+            x = 1
+            for col_idx, (wrapped_lines, col_width) in enumerate(
+                zip(wrapped_columns, col_widths)
+            ):  
+                
+                # logging.info(f"{col_idx=}, {job_idx=}")
+                header = headers[col_idx]
+                col_width = col_widths[header]
+
+                # logging.info(f"{wrapped_lines=}")
+
+                if row_offset < len(wrapped_lines):
+                    text = wrapped_lines[row_offset]
+                else:
+                    text = ""
+
+                # logging.info(f"{text=}")
+                # logging.info(f"{row_offset=}")
+                # logging.info("")
+
+                color = (
+                    curses.color_pair(1) if job_idx == selected_job else curses.color_pair(2)
+                )
+                display_text = text.ljust(col_width)[:col_width]
+
+                if headers[col_idx] == "Instance Type":
+                    color = (
+                        curses.color_pair(1)
+                        if job_idx == selected_job
+                        else curses.color_pair(2) | curses.A_DIM
+                    )
+                elif headers[col_idx] == "GPUs":
+                    display_text = text.rjust(col_width)[:col_width]
+                elif headers[col_idx] == "Status":
+                    color = get_status_color(text, job_idx == selected_job, default=color)
+                
+                if (
+                    x + len(display_text) < width - 1
+                ):
+                    try:
+                        stdscr.addstr(current_row + row_offset, x, display_text, color)
+                    except curses.error:
+                        logging.info("curses.error 194 job_list.py")
+                        pass
+                
+                x += col_width + 1
+
+        stdscr.addstr(
+            current_row + max_lines,
+            1,
+            "-" * available_width,
+            curses.color_pair(2) | curses.A_DIM,
+        )
+        current_row += max_lines + 1
+    # breakpoint()
