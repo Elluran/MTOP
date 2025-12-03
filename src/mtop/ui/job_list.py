@@ -1,6 +1,6 @@
 import curses
 import logging
-from mtop.text_utils import wrap_text
+from mtop.text_utils import wrap_text, wrap_instance_type
 
 
 def get_status_color(status, is_selected, default):
@@ -82,6 +82,15 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     fixed_total = sum(fixed_widths.values())
     remaining_width = usable_width - fixed_total
 
+    if remaining_width < 25:
+        fixed_widths["Instance Type"] = 7
+        fixed_total = sum(fixed_widths.values())
+        remaining_width = usable_width - fixed_total
+    elif remaining_width < 100:
+        fixed_widths["Instance Type"] = 14
+        fixed_total = sum(fixed_widths.values())
+        remaining_width = usable_width - fixed_total
+
     # Distribute remaining width between Job Name (index 0) and Description (index 3)
     # Give more space to Job Name since it's typically longer
     job_name_width = min(max(20, remaining_width * 50 // 100), 47)
@@ -106,12 +115,14 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
 
             if header in ["Job Name", "Description"]:
                 wrapped_lines = wrap_text(text, col_width)
+            elif header == "Instance Type":
+                wrapped_lines = wrap_instance_type(text, col_width)
             else:
                 wrapped_lines = [text]
 
             wrapped_columns.append(wrapped_lines)
             max_lines = max(max_lines, len(wrapped_lines))
-
+            
         job_display_data.append((wrapped_columns, max_lines))
 
     # Draw job data with proper wrapping
@@ -206,7 +217,9 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                     except curses.error:
                         logging.info("curses.error 194 job_list.py")
                         pass
-                
+                else:
+                    display_text = display_text[:available_width]
+                    stdscr.addstr(current_row + row_offset, x, display_text, color)
                 x += col_width + 1
 
         if max_lines != 0:
