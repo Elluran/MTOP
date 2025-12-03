@@ -28,7 +28,7 @@ class JobMonitor:
         self.setup_signal_handlers()
         self.show_inactive_jobs = False
         self.height, self.width = stdscr.getmaxyx()
-        self.jobs_window = curses.newwin(self.height - 6, self.width, 6, 0)
+        self.jobs_window = curses.newwin(self.height - 7, self.width, 7, 0)
 
     def setup_colors(self):
         """Initialize color pairs for the interface."""
@@ -51,12 +51,12 @@ class JobMonitor:
     def draw_header(self):
         """Draw the application header."""
         height, width = self.stdscr.getmaxyx()
-        header = " Job Monitor - Press ESC or Ctrl+C to quit, ENTER to select job"
+        header = "MTOP - Press ESC or Ctrl+C to quit, ENTER to select job"
         self.stdscr.addstr(
-            0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD
+            0, 0, header, curses.color_pair(3) | curses.A_BOLD
         )
         # self.stdscr.addstr(1, 0, "="*min(len(header), width-1), curses.color_pair(3))
-        self.stdscr.addstr(1, 0, " " + "─" * (width - 2), curses.color_pair(3))
+        self.stdscr.addstr(1, 0,  "─" * width, curses.color_pair(3))
 
     def draw_footer(self):
         """Draw the footer with GPU total and instructions."""
