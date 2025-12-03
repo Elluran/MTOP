@@ -28,7 +28,14 @@ class JobMonitor:
         self.setup_signal_handlers()
         self.show_inactive_jobs = False
         self.height, self.width = stdscr.getmaxyx()
-        self.jobs_window = curses.newwin(self.height - 7, self.width, 7, 0)
+        self.jobs_window = curses.newwin(self.height - 8, self.width, 7, 0)
+
+    def resize_jobs_window(self):
+        # Clear the screen and redraw everything after resize
+        self.stdscr.clear()
+        self.jobs_window.resize(self.height - 8, self.width)
+        self.jobs_window.mvwin(7, 0)  # Reset window position
+        self.draw_main_screen()
 
     def setup_colors(self):
         """Initialize color pairs for the interface."""
@@ -61,10 +68,10 @@ class JobMonitor:
     def draw_footer(self):
         """Draw the footer with GPU total and instructions."""
         height, width = self.stdscr.getmaxyx()
-        total_gpus = sum(job["GPUs"] for job in self.jobs_data)
-        footer_text = f"Total GPUs: {total_gpus} | ↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
+        # total_gpus = sum(job["GPUs"] for job in self.jobs_data)
+        footer_text = f"↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
         self.stdscr.addstr(
-            height - 2, 1, footer_text[: width - 2], curses.color_pair(6)
+            height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
 
     def draw_gpu_usage(self):
@@ -116,9 +123,10 @@ class JobMonitor:
         self.draw_gpu_usage()
         self.jobs_window.erase()
         draw_job_list(self.jobs_window, self.jobs_data, self.selected_job, self.prev_selected, self.scroll_offset)
+        self.draw_footer()
         
+
         self.stdscr.noutrefresh()
-        # self.draw_footer()
         self.jobs_window.noutrefresh()
         # self.stdscr.refresh()
         curses.doupdate()
@@ -417,8 +425,6 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 logs_idx = max(0, logs_idx - 1)
                 logs_content, logs_path = load_nfs_config(logs_idx)
                 wrapped_logs = wrap_log(logs_content)
-            elif key == curses.KEY_RESIZE:
-                pass
         self.stdscr.erase()
     
 
@@ -468,6 +474,12 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 self.show_action_menu()
             elif key == ord("\t"):
                 self.show_inactive_jobs = not self.show_inactive_jobs
+            elif key == curses.KEY_RESIZE:
+                self.height, self.width = self.stdscr.getmaxyx()
+                self.resize_jobs_window()
+                # Force a full redraw after resize
+                self.draw_main_screen()
+                curses.doupdate()
 
 
 def main(stdscr):
