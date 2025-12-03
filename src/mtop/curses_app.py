@@ -22,10 +22,13 @@ class JobMonitor:
     def __init__(self, stdscr):
         self.stdscr = stdscr
         self.selected_job = 0
+        self.prev_selected = -1
         self.scroll_offset = 0
         self.setup_colors()
         self.setup_signal_handlers()
         self.show_inactive_jobs = False
+        self.height, self.width = stdscr.getmaxyx()
+        self.jobs_window = curses.newwin(self.height - 6, self.width, 6, 0)
 
     def setup_colors(self):
         """Initialize color pairs for the interface."""
@@ -108,12 +111,18 @@ class JobMonitor:
 
     def draw_main_screen(self):
         """Draw the main screen with job list."""
-        self.stdscr.erase()
+        # self.stdscr.clear()
         self.draw_header()
         self.draw_gpu_usage()
-        draw_job_list(self.stdscr, self.jobs_data, self.selected_job, self.scroll_offset)
+        self.jobs_window.erase()
+        draw_job_list(self.jobs_window, self.jobs_data, self.selected_job, self.prev_selected, self.scroll_offset)
+        
+        self.stdscr.noutrefresh()
         # self.draw_footer()
-        self.stdscr.refresh()
+        self.jobs_window.noutrefresh()
+        # self.stdscr.refresh()
+        curses.doupdate()
+        # self.jobs_window.refresh()
 
     def show_action_menu(self):
         """Show the action menu for selected job."""
@@ -164,7 +173,7 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 color = color | curses.A_BOLD
                 menu_win.addstr(5 + i, 2, f"{i + 1}. {option}", color)
 
-            menu_win.refresh()
+            # menu_win.refresh()
 
             key = menu_win.getch()
 
@@ -260,7 +269,7 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 prefix = ">" if i == selected_option else " "
                 dialog_win.addstr(7 + i, 2, f"{prefix} {option} ({option[0]})", color)
 
-            dialog_win.refresh()
+            # dialog_win.refresh()
 
             key = dialog_win.getch()
 
@@ -382,7 +391,7 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
             footer += f"Log path: {logs_path}"
             self.stdscr.addstr(height - 1, 1, footer[: width - 2], curses.color_pair(6))
 
-            self.stdscr.refresh()
+            # self.stdscr.refresh()
 
             key = self.stdscr.getch()
 
@@ -408,7 +417,9 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 logs_idx = max(0, logs_idx - 1)
                 logs_content, logs_path = load_nfs_config(logs_idx)
                 wrapped_logs = wrap_log(logs_content)
-
+            elif key == curses.KEY_RESIZE:
+                pass
+        self.stdscr.erase()
     
 
     def run(self):
@@ -448,8 +459,10 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
             elif key == 3:  # Ctrl+C
                 break
             elif key == curses.KEY_UP and self.selected_job > 0:
+                self.prev_selected = self.selected_job
                 self.selected_job -= 1
             elif key == curses.KEY_DOWN and self.selected_job < len(self.jobs_data) - 1:
+                self.prev_selected = self.selected_job
                 self.selected_job += 1
             elif key == ord("\n") or key == curses.KEY_ENTER:
                 self.show_action_menu()

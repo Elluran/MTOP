@@ -17,7 +17,7 @@ def get_status_color(status, is_selected, default):
 
 
 def draw_separator_line(stdscr, start_row, available_width):
-    stdscr.addstr(start_row, 1, "─" * available_width)
+    stdscr.addstr(start_row, 0, "─" * available_width)
 
 
 def draw_header(stdscr, headers, start_row, col_widths, available_width):
@@ -25,7 +25,7 @@ def draw_header(stdscr, headers, start_row, col_widths, available_width):
     start_row += 1
 
     # Draw headers
-    x = 1
+    x = 0
     for header in headers:
         col_width = col_widths[header]
         stdscr.addstr(
@@ -38,10 +38,10 @@ def draw_header(stdscr, headers, start_row, col_widths, available_width):
     return start_row
 
 
-def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
+def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset):
     """Draw the list of jobs."""
     height, width = stdscr.getmaxyx()
-    current_row = 7
+    current_row = 0
 
     # Column headers
     headers = [
@@ -65,7 +65,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
     }
 
     # Calculate column widths to fit full width
-    available_width = width - 3  # Leave 1 char margin on each side
+    available_width = width  # Leave 1 char margin on each side
     separators = len(headers) - 1  # Space between columns
     usable_width = available_width - separators
 
@@ -121,6 +121,8 @@ def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
     required_lines = job_display_data[selected_job][1]
     skip_lines = selected_job
 
+
+
     for i in range(selected_job - 1, -1, -1):
         wrapped_columns, max_lines = job_display_data[i]
         if required_lines + max_lines < visible_rows:
@@ -128,6 +130,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
             required_lines += max_lines + 1
         else:
             break
+
 
     for job_idx in range(len(jobs_data)):
         if job_idx < scroll_offset or job_idx < skip_lines:
@@ -151,7 +154,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
         for row_offset in range(max_lines):
             if current_row + row_offset < height - 1:
                 try:
-                    stdscr.addstr(current_row + row_offset, 1, " " * (width - 2), color)
+                    stdscr.addstr(current_row + row_offset, 1, " " * available_width, color)
                 except curses.error:
                     pass
         
@@ -159,7 +162,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
         # logging.info(f"{max_lines=}")
         # Draw wrapped content for each column
         for row_offset in range(max_lines):
-            x = 1
+            x = 0
             for col_idx, (wrapped_lines, col_width) in enumerate(
                 zip(wrapped_columns, col_widths)
             ):  
@@ -196,7 +199,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
                     color = get_status_color(text, job_idx == selected_job, default=color)
                 
                 if (
-                    x + len(display_text) < width - 1
+                    x + len(display_text) < available_width
                 ):
                     try:
                         stdscr.addstr(current_row + row_offset, x, display_text, color)
@@ -206,11 +209,14 @@ def draw_job_list(stdscr, jobs_data, selected_job, scroll_offset):
                 
                 x += col_width + 1
 
-        stdscr.addstr(
-            current_row + max_lines,
-            1,
-            "-" * available_width,
-            curses.color_pair(2) | curses.A_DIM,
-        )
-        current_row += max_lines + 1
+        if max_lines != 0:
+            stdscr.addstr(
+                current_row + max_lines,
+                0,
+                "-" * available_width,
+                curses.color_pair(2) | curses.A_DIM,
+            )
+            current_row += max_lines + 1
+
+ 
     # breakpoint()
