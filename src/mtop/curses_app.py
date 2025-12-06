@@ -117,10 +117,10 @@ class JobMonitor:
 
     def draw_main_screen(self):
         """Draw the main screen with job list."""
-        # self.stdscr.clear()
+        self.stdscr.erase()
         self.draw_header()
         self.draw_gpu_usage()
-        self.jobs_window.erase()
+        # self.jobs_window.erase()
         draw_job_list(
             self.jobs_window,
             self.jobs_data,
