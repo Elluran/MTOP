@@ -46,6 +46,7 @@ class JobMonitor:
         curses.init_pair(4, curses.COLOR_GREEN, curses.COLOR_BLACK)  # Status
         curses.init_pair(5, curses.COLOR_RED, curses.COLOR_BLACK)  # Error/Warning
         curses.init_pair(6, curses.COLOR_CYAN, curses.COLOR_BLACK)  # Info
+        curses.init_pair(7, curses.COLOR_BLUE, curses.COLOR_BLACK)  # Running
 
     def setup_signal_handlers(self):
         """Setup signal handlers for Ctrl+C."""

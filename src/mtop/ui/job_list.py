@@ -4,14 +4,19 @@ from mtop.text_utils import wrap_text, wrap_instance_type
 
 
 def get_status_color(status, is_selected, default):
+    if is_selected:
+        return curses.color_pair(1)
+
     if status == "Running":
-        return curses.color_pair(1) if is_selected else curses.color_pair(4)
-    elif status == "Failed":
-        return curses.color_pair(1) if is_selected else curses.color_pair(5)
+        return curses.color_pair(7)
+    elif status == "Completed":
+        return curses.color_pair(4)
+    elif status == "Pending":
+        return curses.color_pair(3)
+    elif status == "Failed" or status == "Terminated":
+        return curses.color_pair(5)
     elif status == "Stopped":
-        return (
-            curses.color_pair(1) if is_selected else curses.color_pair(2) | curses.A_DIM
-        )
+        return curses.color_pair(2) | curses.A_DIM
     else:
         return default
 
