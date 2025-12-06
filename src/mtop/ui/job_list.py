@@ -43,6 +43,35 @@ def draw_header(stdscr, headers, start_row, col_widths, available_width):
     return start_row
 
 
+def seconds_to_dhm(time_str):
+    """
+    Convert a time string in seconds format (e.g., "1234s") to "dd:hh:mm" format.
+
+    Args:
+        time_str: String in format "1234s" or integer representing seconds
+
+    Returns:
+        String in format "dd:hh:mm"
+    """
+    # Extract the numeric value
+    if isinstance(time_str, str):
+        seconds = int(time_str.rstrip("s"))
+    else:
+        seconds = int(time_str)
+
+    # Calculate days, hours, and minutes
+    days = seconds // 86400  # 86400 seconds in a day
+    remaining = seconds % 86400
+
+    hours = remaining // 3600  # 3600 seconds in an hour
+    remaining = remaining % 3600
+
+    minutes = remaining // 60
+
+    # Format as dd:hh:mm with zero padding
+    return f"{days:02d}:{hours:02d}:{minutes:02d}"
+
+
 def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset):
     """Draw the list of jobs."""
     height, width = stdscr.getmaxyx()
@@ -122,6 +151,8 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                 wrapped_lines = wrap_text(text, col_width)
             elif header == "Instance Type":
                 wrapped_lines = wrap_instance_type(text, col_width)
+            elif header == "Duration":
+                wrapped_lines = [seconds_to_dhm(text)]
             else:
                 wrapped_lines = [text]
 
