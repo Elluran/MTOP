@@ -8,7 +8,7 @@ import time
 import logging
 
 from mtop.cloud import allocations
-from mtop.cloud.jobs import list_jobs, delete_job
+from mtop.cloud.jobs import list_jobs, delete_job, JOB_STATUSES
 from .get_nfs_logs import get_logs
 from .config import config as cfg
 from .text_utils import wrap_text
@@ -26,7 +26,7 @@ class JobMonitor:
         self.scroll_offset = 0
         self.setup_colors()
         self.setup_signal_handlers()
-        self.show_inactive_jobs = False
+        self.current_status_idx = 0  # set to All
         self.height, self.width = stdscr.getmaxyx()
         self.jobs_window = curses.newwin(self.height - 8, self.width, 7, 0)
 
@@ -69,7 +69,8 @@ class JobMonitor:
         """Draw the footer with GPU total and instructions."""
         height, width = self.stdscr.getmaxyx()
         # total_gpus = sum(job["GPUs"] for job in self.jobs_data)
-        footer_text = f"↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
+        status = JOB_STATUSES[self.current_status_idx]
+        footer_text = f"[{status}] ↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
         self.stdscr.addstr(
             height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
@@ -436,10 +437,10 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
         self.stdscr.timeout(200)
 
         while True:
-            if self.show_inactive_jobs:
+            if JOB_STATUSES[self.current_status_idx] == "ALL":
                 status = []
             else:
-                status = ["Running", "Pending", "Completing"]
+                status = [JOB_STATUSES[self.current_status_idx]]
 
             self.jobs_data = list_jobs(
                 api_key=cfg.workspace_api_key,
@@ -474,7 +475,13 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
             elif key == ord("\n") or key == curses.KEY_ENTER:
                 self.show_action_menu()
             elif key == ord("\t"):
-                self.show_inactive_jobs = not self.show_inactive_jobs
+                self.current_status_idx = (self.current_status_idx + 1) % len(
+                    JOB_STATUSES
+                )
+            elif key == curses.KEY_BTAB:
+                self.current_status_idx = self.current_status_idx - 1
+                if self.current_status_idx < 0:
+                    self.current_status_idx = len(JOB_STATUSES) - 1
             elif key == curses.KEY_RESIZE:
                 self.height, self.width = self.stdscr.getmaxyx()
                 self.resize_jobs_window()

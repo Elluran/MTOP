@@ -129,6 +129,9 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     visible_rows = height - current_row - 4  # Leave space for footer
     current_row = current_row + 2
 
+    if len(job_display_data) == 0:
+        return 
+        
     required_lines = job_display_data[selected_job][1]
     skip_lines = selected_job
 

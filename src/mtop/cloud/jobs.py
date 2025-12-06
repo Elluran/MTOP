@@ -3,6 +3,9 @@ from .auth import get_token
 from mtop.utils import cooldown
 
 
+JOB_STATUSES = ["ALL", "Running", "Pending", "Completed", "Failed", "Stopped", "Terminated"]
+
+
 @cooldown(interval=10)
 def list_jobs(
     api_key: str,
