@@ -76,7 +76,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
 
     # Fixed widths for columns that must not wrap (calculated from sample data)
     fixed_widths = {
-        "Status": 9,  # Status - "Running" fits in 8
+        "Status": 10,  # Status - "Running" fits in 8
         "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
         "Created": 19,  # Created - "2025-07-19T10:55:59Z" needs 19
         "GPUs": 4,  # GPUs - max expected is 4 chars
