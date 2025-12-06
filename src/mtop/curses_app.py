@@ -184,7 +184,7 @@ class JobMonitor:
 
             key = self.stdscr.getch()
 
-            if key in [curses.KEY_ENTER, 10, 13]:
+            if key in [curses.KEY_ENTER, 10, 13, curses.KEY_DOWN, curses.KEY_UP]:
                 self.search_query = query
                 break
             elif key == 27:  # ESC
