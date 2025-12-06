@@ -68,7 +68,7 @@ class JobMonitor:
         height, width = self.stdscr.getmaxyx()
         # total_gpus = sum(job["GPUs"] for job in self.jobs_data)
         status = JOB_STATUSES[self.current_status_idx]
-        footer_text = f"[{status}] ↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
+        footer_text = f"[{status}] TAB: Change status | ↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
         self.stdscr.addstr(
             height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
