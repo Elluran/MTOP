@@ -396,7 +396,8 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
             # Footer - use full width
             footer = f"Line {scroll_pos + 1}-{min(scroll_pos + visible_lines, len(wrapped_logs))} of {len(wrapped_logs)} (Original: {len(logs_content)} entries) "
 
-            footer += f"Log path: {logs_path}"
+            if search_nfs:
+                footer += f"Log path: {logs_path}"
             self.stdscr.addstr(height - 1, 1, footer[: width - 2], curses.color_pair(6))
 
             # self.stdscr.refresh()
