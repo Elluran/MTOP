@@ -177,7 +177,7 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 break
         elif key == 27:  # ESC
             break
-        elif key in [ord('1'), ord('2'), ord('3'), ord('4')]:
+        elif key in [ord("1"), ord("2"), ord("3"), ord("4")]:
             selected_option = int(chr(key)) - 1
         #     if key == ord('1'):  # Stop Job
         #         menu_win.clear()
