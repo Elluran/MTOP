@@ -1,0 +1,166 @@
+import curses
+from mtop.text_utils import wrap_text
+from mtop.cloud.jobs import delete_job
+from mtop.config import config as cfg
+from mtop.ui.logs_screen import show_logs_screen
+
+
+def show_confirmation_dialog(stdscr, job_name: str) -> bool:
+    """Show confirmation dialog for stopping a job. Returns True if confirmed."""
+    height, width = stdscr.getmaxyx()
+    dialog_width = min(60, width - 4)
+    dialog_height = 10
+    dialog_y = (height - dialog_height) // 2
+    dialog_x = (width - dialog_width) // 2
+
+    # Create dialog window
+    dialog_win = curses.newwin(dialog_height, dialog_width, dialog_y, dialog_x)
+    dialog_win.keypad(True)  # Enable arrow keys
+    dialog_win.box()
+
+    # Title and message
+    dialog_win.addstr(1, 2, "Confirm Stop Job", curses.color_pair(5) | curses.A_BOLD)
+
+    wrapped_name = wrap_text(job_name, dialog_width - 4)
+    dialog_win.addstr(3, 2, "Are you sure you want to stop:", curses.color_pair(2))
+    for i, line in enumerate(wrapped_name[:2]):
+        dialog_win.addstr(4 + i, 2, line, curses.color_pair(2))
+
+    # Options
+    options = ["Yes", "No"]
+    selected_option = 1  # Default to "No"
+
+    while True:
+        # Clear previous options
+        dialog_win.addstr(7, 2, " " * (dialog_width - 4))
+        dialog_win.addstr(8, 2, " " * (dialog_width - 4))
+
+        # Draw options
+        for i, option in enumerate(options):
+            color = (
+                curses.color_pair(1) if i == selected_option else curses.color_pair(2)
+            )
+            prefix = ">" if i == selected_option else " "
+            dialog_win.addstr(7 + i, 2, f"{prefix} {option} ({option[0]})", color)
+
+        # dialog_win.refresh()
+
+        key = dialog_win.getch()
+
+        if key == curses.KEY_UP and selected_option > 0:
+            selected_option -= 1
+        elif key == curses.KEY_DOWN and selected_option < len(options) - 1:
+            selected_option += 1
+        elif key == ord("\n") or key == curses.KEY_ENTER:
+            result = selected_option == 0  # True if "Yes" selected
+            dialog_win.clear()
+            del dialog_win
+            return result
+        elif key in [ord("y"), ord("Y")]:
+            dialog_win.clear()
+            del dialog_win
+            return True
+        elif key in [ord("n"), ord("N"), 27]:  # N, n, or ESC
+            dialog_win.clear()
+            del dialog_win
+            return False
+
+
+def show_action_menu(jobs_data, selected_job, stdscr):
+    """Show the action menu for selected job."""
+    job = jobs_data[selected_job]
+    job_name = job["job_name"]
+
+    height, width = stdscr.getmaxyx()
+    menu_width = min(60, width - 4)
+    menu_height = 10
+    menu_y = (height - menu_height) // 2
+    menu_x = (width - menu_width) // 2
+
+    # Create menu window
+    menu_win = curses.newwin(menu_height, menu_width, menu_y, menu_x)
+    menu_win.keypad(True)  # Enable arrow keys
+    menu_win.box()
+
+    # Title
+    wrapped_name = wrap_text(job_name, menu_width - 4)
+    menu_win.addstr(1, 2, "Select action for:", curses.color_pair(3) | curses.A_BOLD)
+    for i, line in enumerate(wrapped_name[:2]):  # Show max 2 lines
+        menu_win.addstr(2 + i, 2, line, curses.color_pair(2) | curses.A_BOLD)
+
+    kitten = r"""
+       |\      _,,,---,,_
+ZZZzz  /,`.-'`'    -.  ;-;;,_
+      |,4-  ) )-,_. ,\ (  `'-'
+     '---''(_/--'  `-'\_)
+        """
+
+    for idx, s in enumerate(kitten.split("\n")):
+        menu_win.addstr(3 + idx, 25, s, curses.color_pair(2))
+
+    # Menu options
+    options = ["Show logs", "Show NFS logs", "Stop Job", "Cancel"]
+    selected_option = 0
+
+    while True:
+        # Draw options
+        for i, option in enumerate(options):
+            color = (
+                curses.color_pair(1) if i == selected_option else curses.color_pair(2)
+            )
+            color = color | curses.A_BOLD
+            menu_win.addstr(5 + i, 2, f"{i + 1}. {option}", color)
+
+        # menu_win.refresh()
+
+        key = menu_win.getch()
+
+        if key == curses.KEY_UP and selected_option > 0:
+            selected_option -= 1
+        elif key == curses.KEY_DOWN and selected_option < len(options) - 1:
+            selected_option += 1
+        elif key == ord("\n") or key == curses.KEY_ENTER:
+            if selected_option == 2:  # Stop Job
+                menu_win.clear()
+                del menu_win
+                if show_confirmation_dialog(stdscr, job_name):
+                    delete_job(
+                        job_name,
+                        cfg.region,
+                        cfg.workspace_api_key,
+                        cfg.workspace_id,
+                    )
+                    # self.show_notification(f"Job stopped: {truncate_text(job_name, 40)}")
+                return
+            elif selected_option == 0:  # Show Logs
+                menu_win.clear()
+                del menu_win
+                show_logs_screen(stdscr, job_name)
+                return
+            elif selected_option == 1:  # Show NFS Logs
+                menu_win.clear()
+                del menu_win
+                show_logs_screen(stdscr, job_name, search_nfs=True)
+                return
+            else:  # Cancel
+                break
+        elif key == 27:  # ESC
+            break
+        # elif key in [ord('1'), ord('2'), ord('3')]:
+        #     selected_option = int(chr(key)) - 1
+        #     if key == ord('1'):  # Stop Job
+        #         menu_win.clear()
+        #         del menu_win
+        #         if self.show_confirmation_dialog(job_name):
+        #             self.show_notification(f"Job stopped: {truncate_text(job_name, 40)}")
+        #         return
+        #     elif key == ord('2'):  # Show Logs
+        #         menu_win.clear()
+        #         del menu_win
+        #         self.show_logs_screen(job_name)
+        #         return
+        #     else:  # Cancel
+        #         break
+
+    menu_win.clear()
+    del menu_win
