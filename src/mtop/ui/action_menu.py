@@ -70,10 +70,25 @@ def show_action_menu(jobs_data, selected_job, stdscr):
     """Show the action menu for selected job."""
     job = jobs_data[selected_job]
     job_name = job["job_name"]
+    job_description = job["job_desc"]
 
     height, width = stdscr.getmaxyx()
     menu_width = min(60, width - 4)
-    menu_height = 10
+
+    wrapped_description = wrap_text(job_description, menu_width - 4)
+
+    num_of_actions = 4
+    header_height = 1
+    margin = 3
+    name_height = 1
+    paddings = 2
+    desc_height = len(wrapped_description)
+
+    total_height = (
+        num_of_actions + header_height + margin + name_height + paddings + desc_height
+    )
+
+    menu_height = total_height
     menu_y = (height - menu_height) // 2
     menu_x = (width - menu_width) // 2
 
@@ -82,21 +97,37 @@ def show_action_menu(jobs_data, selected_job, stdscr):
     menu_win.keypad(True)  # Enable arrow keys
     menu_win.box()
 
+    current_line = 1
+
     # Title
     wrapped_name = wrap_text(job_name, menu_width - 4)
-    menu_win.addstr(1, 2, "Select action for:", curses.color_pair(3) | curses.A_BOLD)
+    menu_win.addstr(
+        current_line, 2, "Select action for:", curses.color_pair(3) | curses.A_BOLD
+    )
+
+    current_line += 1
+
     for i, line in enumerate(wrapped_name[:2]):  # Show max 2 lines
-        menu_win.addstr(2 + i, 2, line, curses.color_pair(2) | curses.A_BOLD)
+        menu_win.addstr(current_line + i, 2, line, curses.color_pair(2) | curses.A_BOLD)
+        current_line += 1
+
+    current_line += 1
+
+    for i, line in enumerate(wrapped_description):
+        menu_win.addstr(4 + i, 2, line, curses.color_pair(2) | curses.A_BOLD)
+        current_line += 1
 
     kitten = r"""
        |\      _,,,---,,_
 ZZZzz  /,`.-'`'    -.  ;-;;,_
       |,4-  ) )-,_. ,\ (  `'-'
      '---''(_/--'  `-'\_)
-        """
+"""
 
     for idx, s in enumerate(kitten.split("\n")):
-        menu_win.addstr(3 + idx, 25, s, curses.color_pair(2))
+        menu_win.addstr(current_line + idx, 25, s, curses.color_pair(2))
+
+    current_line += 2
 
     # Menu options
     options = ["Show logs", "Show NFS logs", "Stop Job", "Cancel"]
@@ -109,9 +140,9 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 curses.color_pair(1) if i == selected_option else curses.color_pair(2)
             )
             color = color | curses.A_BOLD
-            menu_win.addstr(5 + i, 2, f"{i + 1}. {option}", color)
+            menu_win.addstr(current_line + i, 2, f"{i + 1}. {option}", color)
 
-        # menu_win.refresh()
+        menu_win.refresh()
 
         key = menu_win.getch()
 
@@ -146,8 +177,8 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 break
         elif key == 27:  # ESC
             break
-        # elif key in [ord('1'), ord('2'), ord('3')]:
-        #     selected_option = int(chr(key)) - 1
+        elif key in [ord('1'), ord('2'), ord('3'), ord('4')]:
+            selected_option = int(chr(key)) - 1
         #     if key == ord('1'):  # Stop Job
         #         menu_win.clear()
         #         del menu_win
