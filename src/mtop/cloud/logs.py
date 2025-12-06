@@ -1,0 +1,44 @@
+from typing import Optional
+from .auth import get_token
+import requests
+
+def get_job_logs(
+    job_name: str,
+    api_key: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+    region: str = "SR008",
+):
+    url = f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}/logs"
+    access_token = get_token()
+
+    headers = {"Authorization": access_token}
+    if api_key:
+        headers["X-Api-Key"] = api_key
+    if workspace_id:
+        headers["x-workspace-id"] = workspace_id
+
+    params = {"region": region}
+
+    try:
+        r = requests.get(
+            url,
+            headers=headers,
+            stream=False,
+            params = params,
+            timeout=15
+        )
+    except requests.exceptions.ReadTimeout:
+        return "Cloud.ru: timeout"
+
+    # If non-JSON text logs are returned, .json() will fail; handle both.
+    ctype = r.headers.get("Content-Type", "")
+    if r.status_code != 200:
+        try:
+            err = r.json()
+        except Exception:
+            err = r.text
+        raise RuntimeError(f"Logs request failed (HTTP {r.status_code}): {err}")
+
+    if "application/json" in ctype.lower():
+        return r.json()
+    return r.text

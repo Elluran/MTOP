@@ -1,7 +1,9 @@
 import curses
 import logging
+from mtop.cloud.logs import get_job_logs
 from mtop.get_nfs_logs import get_logs
 from mtop.text_utils import wrap_text
+from mtop.config import config as cfg
 
 
 def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
@@ -23,32 +25,7 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
         num_of_logs = len(get_logs(job_name=job_name))
     else:
         logs_content = [
-            f"Logs for: {job_name}",
-            "",
-            "[Mock log entry 1] Job started successfully",
-            "[Mock log entry 2] Loading model parameters...",
-            "[Mock log entry 3] GPU memory allocated: 8x80GB",
-            "[Mock log entry 4] Training progress: 45%",
-            "[Mock log entry 5] Current loss: 0.1234",
-            "[Mock log entry 6] Checkpoint saved",
-            "[Mock log entry 7] Validation accuracy: 87.3%",
-            "[Mock log entry 8] Learning rate adjusted: 0.001 -> 0.0008",
-            "[Mock log entry 9] Batch processing completed",
-            "[Mock log entry 10] Memory usage: 75%",
-            "[Mock log entry 11] Gradient norm: 1.234",
-            "[Mock log entry 12] Temperature scaled prediction",
-            "[Mock log entry 13] Model checkpoint #5 saved",
-            "[Mock log entry 14] Distributed training sync",
-            "[Mock log entry 15] Loss convergence detected",
-            "[Mock log entry 16] Evaluation metrics computed",
-            "[Mock log entry 17] Training step 10000 completed",
-            "[Mock log entry 18] Resource utilization optimal",
-            "[Mock log entry 19] This is a very long log entry that should wrap properly across multiple lines to demonstrate the text wrapping functionality in the logs screen",
-            "[Mock log entry 20] Another example of a long log entry: Model training epoch 50/100 completed with validation accuracy of 92.5% and training loss of 0.0012345",
-            "",
-            "...",
-            "",
-            "[Latest] Job running normally",
+            get_job_logs(job_name, cfg.workspace_api_key, cfg.workspace_id, cfg.region)
         ]
 
     scroll_pos = 0
