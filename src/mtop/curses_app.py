@@ -26,6 +26,7 @@ class JobMonitor:
         self.scroll_offset = 0
         self.setup_colors()
         self.setup_signal_handlers()
+        self.search_query = ""
         self.current_status_idx = 0  # set to All
         self.height, self.width = stdscr.getmaxyx()
         self.jobs_window = curses.newwin(self.height - 8, self.width, 7, 0)
@@ -36,6 +37,29 @@ class JobMonitor:
         self.jobs_window.resize(self.height - 8, self.width)
         self.jobs_window.mvwin(7, 0)  # Reset window position
         self.draw_main_screen()
+
+    def apply_filter(self, jobs, query):
+        """Filter jobs based on search query."""
+        if not query:
+            return jobs
+
+        query = query.lower()
+        filtered = []
+        for job in jobs:
+            # Check relevant fields
+            name = str(job.get("job_name", "")).lower()
+            desc = str(job.get("job_desc", "")).lower()
+            status = str(job.get("status", "")).lower()
+            instance = str(job.get("instance_type", "")).lower()
+
+            if (
+                query in name
+                or query in desc
+                or query in status
+                or query in instance
+            ):
+                filtered.append(job)
+        return filtered
 
     def setup_colors(self):
         """Initialize color pairs for the interface."""
@@ -69,7 +93,8 @@ class JobMonitor:
         height, width = self.stdscr.getmaxyx()
         # total_gpus = sum(job["GPUs"] for job in self.jobs_data)
         status = JOB_STATUSES[self.current_status_idx]
-        footer_text = f"[{status}] TAB: Change status | ↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
+        filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
+        footer_text = f"[{status}]{filter_text} TAB: Change status | /: Search | ↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
         self.stdscr.addstr(
             height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
@@ -137,6 +162,47 @@ class JobMonitor:
         curses.doupdate()
         # self.jobs_window.refresh()
 
+    def handle_search(self):
+        """Handle search input."""
+        curses.curs_set(1)  # Show cursor
+        height, width = self.stdscr.getmaxyx()
+
+        query = self.search_query
+
+        while True:
+            # Live update
+            self.jobs_data = self.apply_filter(self.all_jobs_data, query)
+            if self.selected_job >= len(self.jobs_data):
+                self.selected_job = max(0, len(self.jobs_data) - 1)
+            self.draw_main_screen()
+
+            # Draw prompt over footer
+            prompt = f"Filter: {query}"
+            self.stdscr.move(height - 1, 0)
+            self.stdscr.clrtoeol()
+            self.stdscr.addstr(height - 1, 0, prompt, curses.color_pair(6))
+            self.stdscr.refresh()
+
+            key = self.stdscr.getch()
+
+            if key in [curses.KEY_ENTER, 10, 13]:
+                self.search_query = query
+                break
+            elif key == 27:  # ESC
+                # Cancel search change
+                break
+            elif key in [curses.KEY_BACKSPACE, 127, 8]:
+                if len(query) > 0:
+                    query = query[:-1]
+            elif 32 <= key <= 126:
+                query += chr(key)
+
+        curses.curs_set(0)  # Hide cursor
+        # Restore jobs data based on final confirmed query (or original if ESC)
+        self.jobs_data = self.apply_filter(self.all_jobs_data, self.search_query)
+        if self.selected_job >= len(self.jobs_data):
+            self.selected_job = max(0, len(self.jobs_data) - 1)
+
     def run(self):
         """Main application loop."""
         curses.curs_set(0)  # Hide cursor
@@ -149,12 +215,18 @@ class JobMonitor:
             else:
                 status = [JOB_STATUSES[self.current_status_idx]]
 
-            self.jobs_data = list_jobs(
+            self.all_jobs_data = list_jobs(
                 api_key=cfg.workspace_api_key,
                 workspace_id=cfg.workspace_id,
                 region=cfg.region,
                 status=status,
             )["jobs"]
+
+            self.jobs_data = self.apply_filter(self.all_jobs_data, self.search_query)
+
+            # Adjust selected_job if out of bounds
+            if self.selected_job >= len(self.jobs_data):
+                self.selected_job = max(0, len(self.jobs_data) - 1)
 
             alloc_status = allocations.get_allocation_status()
             if alloc_status:
@@ -181,6 +253,8 @@ class JobMonitor:
                 self.selected_job += 1
             elif key == ord("\n") or key == curses.KEY_ENTER:
                 show_action_menu(self.jobs_data, self.selected_job, self.stdscr)
+            elif key == ord("/"):
+                self.handle_search()
             elif key == ord("\t"):
                 self.current_status_idx = (self.current_status_idx + 1) % len(
                     JOB_STATUSES
