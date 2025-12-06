@@ -122,7 +122,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
 
             wrapped_columns.append(wrapped_lines)
             max_lines = max(max_lines, len(wrapped_lines))
-            
+
         job_display_data.append((wrapped_columns, max_lines))
 
     # Draw job data with proper wrapping
@@ -130,12 +130,10 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     current_row = current_row + 2
 
     if len(job_display_data) == 0:
-        return 
-        
+        return
+
     required_lines = job_display_data[selected_job][1]
     skip_lines = selected_job
-
-
 
     for i in range(selected_job - 1, -1, -1):
         wrapped_columns, max_lines = job_display_data[i]
@@ -144,7 +142,6 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
             required_lines += max_lines + 1
         else:
             break
-
 
     for job_idx in range(len(jobs_data)):
         if job_idx < scroll_offset or job_idx < skip_lines:
@@ -162,25 +159,27 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
             break
 
         # Highlight selected job
-        color = curses.color_pair(1) if job_idx == selected_job else curses.color_pair(2)
+        color = (
+            curses.color_pair(1) if job_idx == selected_job else curses.color_pair(2)
+        )
 
         # Clear all rows for this job
         for row_offset in range(max_lines):
             if current_row + row_offset < height - 1:
                 try:
-                    stdscr.addstr(current_row + row_offset, 1, " " * available_width, color)
+                    stdscr.addstr(
+                        current_row + row_offset, 1, " " * available_width, color
+                    )
                 except curses.error:
                     pass
-        
-        
+
         # logging.info(f"{max_lines=}")
         # Draw wrapped content for each column
         for row_offset in range(max_lines):
             x = 0
             for col_idx, (wrapped_lines, col_width) in enumerate(
                 zip(wrapped_columns, col_widths)
-            ):  
-                
+            ):
                 # logging.info(f"{col_idx=}, {job_idx=}")
                 header = headers[col_idx]
                 col_width = col_widths[header]
@@ -197,7 +196,9 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                 # logging.info("")
 
                 color = (
-                    curses.color_pair(1) if job_idx == selected_job else curses.color_pair(2)
+                    curses.color_pair(1)
+                    if job_idx == selected_job
+                    else curses.color_pair(2)
                 )
                 display_text = text.ljust(col_width)[:col_width]
 
@@ -210,11 +211,11 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                 elif headers[col_idx] == "GPUs":
                     display_text = text.rjust(col_width)[:col_width]
                 elif headers[col_idx] == "Status":
-                    color = get_status_color(text, job_idx == selected_job, default=color)
-                
-                if (
-                    x + len(display_text) < available_width
-                ):
+                    color = get_status_color(
+                        text, job_idx == selected_job, default=color
+                    )
+
+                if x + len(display_text) < available_width:
                     try:
                         stdscr.addstr(current_row + row_offset, x, display_text, color)
                     except curses.error:
@@ -234,5 +235,4 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
             )
             current_row += max_lines + 1
 
- 
     # breakpoint()

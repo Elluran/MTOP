@@ -59,11 +59,9 @@ class JobMonitor:
         """Draw the application header."""
         height, width = self.stdscr.getmaxyx()
         header = "MTOP - Press ESC or Ctrl+C to quit, ENTER to select job"
-        self.stdscr.addstr(
-            0, 0, header, curses.color_pair(3) | curses.A_BOLD
-        )
+        self.stdscr.addstr(0, 0, header, curses.color_pair(3) | curses.A_BOLD)
         # self.stdscr.addstr(1, 0, "="*min(len(header), width-1), curses.color_pair(3))
-        self.stdscr.addstr(1, 0,  "─" * width, curses.color_pair(3))
+        self.stdscr.addstr(1, 0, "─" * width, curses.color_pair(3))
 
     def draw_footer(self):
         """Draw the footer with GPU total and instructions."""
@@ -123,9 +121,14 @@ class JobMonitor:
         self.draw_header()
         self.draw_gpu_usage()
         self.jobs_window.erase()
-        draw_job_list(self.jobs_window, self.jobs_data, self.selected_job, self.prev_selected, self.scroll_offset)
+        draw_job_list(
+            self.jobs_window,
+            self.jobs_data,
+            self.selected_job,
+            self.prev_selected,
+            self.scroll_offset,
+        )
         self.draw_footer()
-        
 
         self.stdscr.noutrefresh()
         self.jobs_window.noutrefresh()
@@ -428,7 +431,6 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 logs_content, logs_path = load_nfs_config(logs_idx)
                 wrapped_logs = wrap_log(logs_content)
         self.stdscr.erase()
-    
 
     def run(self):
         """Main application loop."""

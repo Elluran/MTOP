@@ -3,7 +3,15 @@ from .auth import get_token
 from mtop.utils import cooldown
 
 
-JOB_STATUSES = ["ALL", "Running", "Pending", "Completed", "Failed", "Stopped", "Terminated"]
+JOB_STATUSES = [
+    "ALL",
+    "Running",
+    "Pending",
+    "Completed",
+    "Failed",
+    "Stopped",
+    "Terminated",
+]
 
 
 @cooldown(interval=10)
@@ -14,7 +22,7 @@ def list_jobs(
     allocation_name: str = None,
     status: list = None,
     offset: int = 0,
-    limit: int = 20,
+    limit: int = 100,
 ):
     """
     List jobs in a specified region.
