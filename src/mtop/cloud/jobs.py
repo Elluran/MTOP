@@ -22,7 +22,7 @@ def list_jobs(
     allocation_name: str = None,
     status: list = None,
     offset: int = 0,
-    limit: int = 100,
+    limit: int = 200,
 ):
     """
     List jobs in a specified region.

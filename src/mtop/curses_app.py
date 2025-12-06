@@ -165,7 +165,6 @@ class JobMonitor:
     def handle_search(self):
         """Handle search input."""
         curses.curs_set(1)  # Show cursor
-        height, width = self.stdscr.getmaxyx()
 
         query = self.search_query
 
@@ -178,9 +177,9 @@ class JobMonitor:
 
             # Draw prompt over footer
             prompt = f"Filter: {query}"
-            self.stdscr.move(height - 1, 0)
+            self.stdscr.move(self.height - 1, 0)
             self.stdscr.clrtoeol()
-            self.stdscr.addstr(height - 1, 0, prompt, curses.color_pair(6))
+            self.stdscr.addstr(self.height - 1, 0, prompt, curses.color_pair(6))
             self.stdscr.refresh()
 
             key = self.stdscr.getch()
