@@ -77,7 +77,7 @@ def show_action_menu(jobs_data, selected_job, stdscr):
 
     wrapped_description = wrap_text(job_description, menu_width - 4)
 
-    num_of_actions = 4
+    num_of_actions = 5
     header_height = 1
     margin = 3
     name_height = 1
@@ -130,28 +130,33 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
     current_line += 2
 
     # Menu options
-    options = ["Show logs", "Show NFS logs", "Stop Job", "Cancel"]
-    selected_option = 0
+    options = ["Show logs", "Show NFS logs", "SSH rank 0", "Stop Job", "Cancel"]
+    selected_option_idx = 0
+
+    def curr_option():
+        return options[selected_option_idx]
 
     while True:
         # Draw options
-        for i, option in enumerate(options):
+        for i in range(len(options)):
             color = (
-                curses.color_pair(1) if i == selected_option else curses.color_pair(2)
+                curses.color_pair(1)
+                if i == selected_option_idx
+                else curses.color_pair(2)
             )
             color = color | curses.A_BOLD
-            menu_win.addstr(current_line + i, 2, f"{i + 1}. {option}", color)
+            menu_win.addstr(current_line + i, 2, f"{i + 1}. {options[i]}", color)
 
         menu_win.refresh()
 
         key = menu_win.getch()
 
-        if key == curses.KEY_UP and selected_option > 0:
-            selected_option -= 1
-        elif key == curses.KEY_DOWN and selected_option < len(options) - 1:
-            selected_option += 1
+        if key == curses.KEY_UP and selected_option_idx > 0:
+            selected_option_idx -= 1
+        elif key == curses.KEY_DOWN and selected_option_idx < len(options) - 1:
+            selected_option_idx += 1
         elif key == ord("\n") or key == curses.KEY_ENTER:
-            if selected_option == 2:  # Stop Job
+            if curr_option() == "Stop Job":
                 menu_win.clear()
                 del menu_win
                 if show_confirmation_dialog(stdscr, job_name):
@@ -163,35 +168,24 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                     )
                     # self.show_notification(f"Job stopped: {truncate_text(job_name, 40)}")
                 return
-            elif selected_option == 0:  # Show Logs
+            elif curr_option() == "Show logs":
                 menu_win.clear()
                 del menu_win
                 show_logs_screen(stdscr, job_name)
                 return
-            elif selected_option == 1:  # Show NFS Logs
+            elif curr_option() == "Show NFS logs":
                 menu_win.clear()
                 del menu_win
                 show_logs_screen(stdscr, job_name, search_nfs=True)
                 return
-            else:  # Cancel
+            elif curr_option() == "SSH rank 0":
+                pass
+            elif curr_option() == "Cancel":
                 break
         elif key == 27:  # ESC
             break
         elif key in [ord("1"), ord("2"), ord("3"), ord("4")]:
             selected_option = int(chr(key)) - 1
-        #     if key == ord('1'):  # Stop Job
-        #         menu_win.clear()
-        #         del menu_win
-        #         if self.show_confirmation_dialog(job_name):
-        #             self.show_notification(f"Job stopped: {truncate_text(job_name, 40)}")
-        #         return
-        #     elif key == ord('2'):  # Show Logs
-        #         menu_win.clear()
-        #         del menu_win
-        #         self.show_logs_screen(job_name)
-        #         return
-        #     else:  # Cancel
-        #         break
 
     menu_win.clear()
     del menu_win
