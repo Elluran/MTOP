@@ -1,4 +1,5 @@
 import curses
+import subprocess
 from mtop.text_utils import wrap_text
 from mtop.cloud.jobs import delete_job
 from mtop.config import config as cfg
@@ -179,7 +180,19 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 show_logs_screen(stdscr, job_name, search_nfs=True)
                 return
             elif curr_option() == "SSH rank 0":
-                pass
+                curses.endwin()
+                subprocess.run(['reset', '-I'], check=False)
+                subprocess.run(
+                    [
+                        "mlspace",
+                        "ssh",
+                        "by-rank",
+                        "--rank",
+                        "0",
+                        job_name
+                    ]
+                )
+                stdscr.refresh()
             elif curr_option() == "Cancel":
                 break
         elif key == 27:  # ESC
