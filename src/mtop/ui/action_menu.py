@@ -184,8 +184,8 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 break
         elif key == 27:  # ESC
             break
-        elif key in [ord("1"), ord("2"), ord("3"), ord("4")]:
-            selected_option = int(chr(key)) - 1
+        elif key in [ord(str(i)) for i in range(1, 6)]:
+            selected_option_idx = int(chr(key)) - 1
 
     menu_win.clear()
     del menu_win
