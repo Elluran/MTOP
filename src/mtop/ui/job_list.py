@@ -30,6 +30,7 @@ def table_fits(width, height, headers, col_widths):
 
 
 def draw_terminal_too_small(stdscr):
+    stdscr.erase()
     height, width = stdscr.getmaxyx()
     lines = [
         "Terminal too small to display job table.",
@@ -47,10 +48,24 @@ def draw_terminal_too_small(stdscr):
         pass
 
 
+def clear_row(stdscr, row, width, attr=0):
+    height, max_width = stdscr.getmaxyx()
+    if row >= height:
+        return
+    safe_width = max(0, min(width, max_width) - 1)
+    if safe_width == 0:
+        return
+    try:
+        stdscr.addstr(row, 0, " " * safe_width, attr)
+    except curses.error:
+        pass
+
+
 def draw_separator_line(stdscr, start_row, available_width):
     height, width = stdscr.getmaxyx()
     if start_row >= height:
         raise curses.error
+    clear_row(stdscr, start_row, available_width)
     safe_width = max(0, min(available_width, width) - 1)
     if safe_width == 0:
         return
@@ -64,6 +79,7 @@ def draw_header(stdscr, headers, start_row, col_widths, available_width):
 
     draw_separator_line(stdscr, start_row, available_width)
     start_row += 1
+    clear_row(stdscr, start_row, available_width)
 
     x = 0
     for header in headers:
@@ -251,8 +267,8 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         for row_offset in range(max_lines):
             if current_row + row_offset < height - 1:
                 try:
-                    stdscr.addstr(
-                        current_row + row_offset, 1, " " * available_width, color
+                    clear_row(
+                        stdscr, current_row + row_offset, available_width, color
                     )
                 except curses.error:
                     pass

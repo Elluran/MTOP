@@ -32,11 +32,9 @@ class JobMonitor:
         self.jobs_window = curses.newwin(self.height - 8, self.width, 7, 0)
 
     def resize_jobs_window(self):
-        # Clear the screen and redraw everything after resize
-        self.stdscr.clear()
-        self.jobs_window.resize(self.height - 8, self.width)
-        self.jobs_window.mvwin(7, 0)  # Reset window position
-        self.draw_main_screen()
+        self.jobs_window.resize(max(0, self.height - 8), self.width)
+        self.jobs_window.mvwin(7, 0)
+        self.jobs_window.erase()
 
     def apply_filter(self, jobs, query):
         """Filter jobs based on search query."""
@@ -144,9 +142,9 @@ class JobMonitor:
     def draw_main_screen(self):
         """Draw the main screen with job list."""
         self.stdscr.erase()
+        self.jobs_window.erase()
         self.draw_header()
         self.draw_gpu_usage()
-        # self.jobs_window.erase()
         draw_job_list(
             self.jobs_window,
             self.jobs_data,
@@ -265,9 +263,7 @@ class JobMonitor:
             elif key == curses.KEY_RESIZE:
                 self.height, self.width = self.stdscr.getmaxyx()
                 self.resize_jobs_window()
-                # Force a full redraw after resize
                 self.draw_main_screen()
-                curses.doupdate()
 
 
 def main(stdscr):
