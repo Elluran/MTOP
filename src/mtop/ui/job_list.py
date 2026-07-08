@@ -21,24 +21,62 @@ def get_status_color(status, is_selected, default):
         return default
 
 
+MIN_TABLE_HEIGHT = 4
+
+
+def table_fits(width, height, headers, col_widths):
+    total_width = sum(col_widths[header] for header in headers) + len(headers) - 1
+    return total_width <= width and height >= MIN_TABLE_HEIGHT
+
+
+def draw_terminal_too_small(stdscr):
+    height, width = stdscr.getmaxyx()
+    lines = [
+        "Terminal too small to display job table.",
+        "Please resize to a wider terminal window.",
+    ]
+    if width > 20 and height > len(lines) + 1:
+        lines.append(f"(current size: {width}x{height})")
+
+    try:
+        for i, line in enumerate(lines):
+            if i >= height:
+                break
+            stdscr.addstr(i, 0, line[: max(0, width - 1)], curses.color_pair(5))
+    except curses.error:
+        pass
+
+
 def draw_separator_line(stdscr, start_row, available_width):
-    stdscr.addstr(start_row, 0, "─" * available_width)
+    height, width = stdscr.getmaxyx()
+    if start_row >= height:
+        raise curses.error
+    safe_width = max(0, min(available_width, width) - 1)
+    if safe_width == 0:
+        return
+    stdscr.addstr(start_row, 0, "─" * safe_width)
 
 
 def draw_header(stdscr, headers, start_row, col_widths, available_width):
+    height, width = stdscr.getmaxyx()
+    if start_row + 2 >= height:
+        raise curses.error
+
     draw_separator_line(stdscr, start_row, available_width)
     start_row += 1
 
-    # Draw headers
     x = 0
     for header in headers:
         col_width = col_widths[header]
+        if x >= width - 1:
+            raise curses.error
+        text = header[:col_width]
+        text = text[: max(0, width - x - 1)]
         stdscr.addstr(
-            start_row, x, header[:col_width], curses.color_pair(3) | curses.A_BOLD
+            start_row, x, text, curses.color_pair(3) | curses.A_BOLD
         )
         x += col_width + 1
 
-    # Draw separator line
     draw_separator_line(stdscr, start_row + 1, available_width)
     return start_row
 
@@ -134,7 +172,17 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     col_widths["Job Name"] = job_name_width
     col_widths["Description"] = description_width
 
-    current_row = draw_header(stdscr, headers, current_row, col_widths, available_width)
+    if not table_fits(available_width, height, headers, col_widths):
+        draw_terminal_too_small(stdscr)
+        return
+
+    try:
+        current_row = draw_header(
+            stdscr, headers, current_row, col_widths, available_width
+        )
+    except curses.error:
+        draw_terminal_too_small(stdscr)
+        return
 
     # Calculate how many rows each job might need (for wrapping)
 
