@@ -71,7 +71,7 @@ def clear_row(stdscr, row, width, attr=0):
     height, max_width = stdscr.getmaxyx()
     if row >= height:
         return
-    safe_width = max(0, min(width, max_width) - 1)
+    safe_width = max(0, min(width, max_width))
     if safe_width == 0:
         return
     try:
@@ -85,14 +85,14 @@ def draw_separator_line(stdscr, start_row, available_width):
     if start_row >= height:
         raise curses.error
     clear_row(stdscr, start_row, available_width)
-    safe_width = max(0, min(available_width, width) - 1)
+    safe_width = max(0, min(available_width, width))
     if safe_width == 0:
         return
     stdscr.addstr(start_row, 0, "─" * safe_width)
 
 
 def draw_header(stdscr, headers, start_row, col_widths, available_width):
-    height, width = stdscr.getmaxyx()
+    height, _ = stdscr.getmaxyx()
     if start_row + 2 >= height:
         raise curses.error
 
@@ -103,10 +103,9 @@ def draw_header(stdscr, headers, start_row, col_widths, available_width):
     x = 0
     for header in headers:
         col_width = col_widths[header]
-        if x >= width - 1:
+        if x + col_width > available_width:
             raise curses.error
         text = header[:col_width]
-        text = text[: max(0, width - x - 1)]
         stdscr.addstr(
             start_row, x, text, curses.color_pair(3) | curses.A_BOLD
         )
@@ -173,8 +172,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         "Duration": "duration",
     }
 
-    # Calculate column widths to fit full width
-    available_width = width  # Leave 1 char margin on each side
+    available_width = width
     separators = len(headers) - 1  # Space between columns
     usable_width = available_width - separators
 
@@ -345,15 +343,13 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                         text.strip(), job_idx == selected_job, default=color
                     )
 
-                if x + len(display_text) < available_width:
-                    try:
-                        stdscr.addstr(current_row + row_offset, x, display_text, color)
-                    except curses.error:
-                        logging.info("curses.error 194 job_list.py")
-                        pass
-                else:
-                    display_text = display_text[:available_width]
+                if x + len(display_text) > available_width:
+                    display_text = display_text[: max(0, available_width - x)]
+                try:
                     stdscr.addstr(current_row + row_offset, x, display_text, color)
+                except curses.error:
+                    logging.info("curses.error 194 job_list.py")
+                    pass
                 x += col_width + 1
 
         if max_lines != 0:
