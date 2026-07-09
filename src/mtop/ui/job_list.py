@@ -21,6 +21,25 @@ def get_status_color(status, is_selected, default):
         return default
 
 
+def priority_symbol(priority_class: str) -> str:
+    priority = (priority_class or "medium").lower()
+    if priority in ("high",):
+        return "H"
+    if priority in ("low", "shared-low"):
+        return "L"
+    return "M"
+
+
+def get_priority_color(symbol, is_selected, default):
+    if is_selected:
+        return curses.color_pair(1)
+    if symbol == "H":
+        return curses.color_pair(5)
+    if symbol == "L":
+        return curses.color_pair(3)
+    return curses.color_pair(4)
+
+
 MIN_TABLE_HEIGHT = 4
 
 
@@ -135,6 +154,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     headers = [
         "Job Name",
         "Status",
+        "P",
         "Description",
         "Created",
         "GPUs",
@@ -145,6 +165,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     header_to_data_key = {
         "Job Name": "job_name",
         "Status": "status",
+        "P": "priority_class",
         "Description": "job_desc",
         "Created": "created_dt",
         "GPUs": "gpu_count",
@@ -160,6 +181,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     # Fixed widths for columns that must not wrap (calculated from sample data)
     fixed_widths = {
         "Status": 10,  # Status - "Running" fits in 8
+        "P": 2,
         "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
         "Created": 19,  # Created - "2025-07-19T10:55:59Z" needs 19
         "GPUs": 4,  # GPUs - max expected is 4 chars
@@ -179,10 +201,9 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         fixed_total = sum(fixed_widths.values())
         remaining_width = usable_width - fixed_total
 
-    # Distribute remaining width between Job Name (index 0) and Description (index 3)
-    # Give more space to Job Name since it's typically longer
-    job_name_width = min(max(20, remaining_width * 50 // 100), 47)
-    description_width = max(15, remaining_width - job_name_width)  # Rest to description
+    # Distribute remaining width between Job Name and Description
+    job_name_width = min(max(20, remaining_width * 55 // 100), 47)
+    description_width = max(12, remaining_width - job_name_width)
 
     col_widths = dict(**fixed_widths)
     col_widths["Job Name"] = job_name_width
@@ -208,7 +229,10 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         wrapped_columns = []
         max_lines = 1
         for header in headers:
-            text = str(job[header_to_data_key[header]])
+            if header == "P":
+                text = priority_symbol(job.get("priority_class", "medium"))
+            else:
+                text = str(job[header_to_data_key[header]])
             col_width = col_widths[header]
 
             if header in ["Job Name", "Description"]:
@@ -217,6 +241,8 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                 wrapped_lines = wrap_instance_type(text, col_width)
             elif header == "Duration":
                 wrapped_lines = [seconds_to_dhm(text)]
+            elif header == "P":
+                wrapped_lines = [text.center(col_width)]
             else:
                 wrapped_lines = [text]
 
@@ -313,6 +339,10 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                 elif headers[col_idx] == "Status":
                     color = get_status_color(
                         text, job_idx == selected_job, default=color
+                    )
+                elif headers[col_idx] == "P":
+                    color = get_priority_color(
+                        text.strip(), job_idx == selected_job, default=color
                     )
 
                 if x + len(display_text) < available_width:
