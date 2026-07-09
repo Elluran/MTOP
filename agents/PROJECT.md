@@ -2,9 +2,11 @@
 
 MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs running on the [Cloud.ru AI](https://api.ai.cloud.ru) cluster. It presents a live, `htop`-style interface over jobs in a workspace, with quick access to logs, SSH, and job control.
 
+> **Note for agents:** Keep this file in sync with the codebase. If your changes affect anything already described here (features, project structure, keybindings, configuration, or UI behavior), update this document in the same change.
+
 ## Features
 
-- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, description, creation time, GPU count, instance type, and duration.
+- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, instance type, and duration.
 - **Status filtering** — Cycle through ALL, Running, Pending, Completed, Failed, Stopped, and Terminated with Tab / Shift+Tab.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
 - **GPU usage bar** — Displays current vs. total GPU utilization for the configured allocation.
@@ -14,6 +16,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
   - SSH to rank 0 via `mlspace ssh by-rank`
   - Stop (delete) a job, with confirmation
 - **Color-coded statuses** — Running, completed, failed, and other states are highlighted in the job table.
+- **Color-coded priorities** — Queue priority (`priority_class` from the API) is shown in a compact **P** column as H (high, red), M (medium, green), or L (low, yellow).
 - **Cached authentication** — Service-account tokens are obtained once and stored in `token.json` until expiry.
 
 ## Project Structure
