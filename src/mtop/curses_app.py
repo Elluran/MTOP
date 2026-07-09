@@ -9,6 +9,7 @@ import logging
 
 from mtop.cloud import allocations
 from mtop.cloud.jobs import list_jobs, JOB_STATUSES
+from mtop.cloud.monitoring import get_job_gpu_utilization, is_gpu_util_loading
 
 from .config import config as cfg
 from mtop.ui.job_list import draw_job_list
@@ -58,6 +59,19 @@ class JobMonitor:
             ):
                 filtered.append(job)
         return filtered
+
+    def enrich_jobs_with_gpu_util(self, jobs, util_by_job):
+        if not util_by_job:
+            util_by_job = {}
+        loading = is_gpu_util_loading()
+        for job in jobs:
+            job_name = job.get("job_name")
+            job["gpu_util"] = util_by_job.get(job_name)
+            job["gpu_util_pending"] = (
+                loading
+                and job.get("status") == "Running"
+                and job_name not in util_by_job
+            )
 
     def setup_colors(self):
         """Initialize color pairs for the interface."""
@@ -218,6 +232,9 @@ class JobMonitor:
                 region=cfg.region,
                 status=status,
             )["jobs"]
+
+            gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
+            self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)
 
             self.jobs_data = self.apply_filter(self.all_jobs_data, self.search_query)
 

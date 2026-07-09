@@ -6,7 +6,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 
 ## Features
 
-- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, instance type, and duration.
+- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**U** column), instance type, and duration.
 - **Status filtering** — Cycle through ALL, Running, Pending, Completed, Failed, Stopped, and Terminated with Tab / Shift+Tab.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
 - **GPU usage bar** — Displays current vs. total GPU utilization for the configured allocation.
@@ -24,7 +24,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ```
 mtop/
 ├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
-├── config.toml             # Region and allocation_id
+├── config.toml             # Region, allocation_id, optional project_id
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
@@ -36,6 +36,7 @@ mtop/
     │   ├── auth.py         # Service auth and token caching
     │   ├── jobs.py         # list_jobs, delete_job
     │   ├── allocations.py  # Allocation list and GPU resource status
+    │   ├── monitoring.py   # Per-job GPU utilization from the Monitoring API
     │   └── logs.py         # Fetch job logs from the API
     └── ui/                 # Curses UI components
         ├── job_list.py     # Renders the scrollable job table
@@ -59,3 +60,86 @@ mtop/
 | Tab / Shift+Tab | Cycle job status filter |
 | `/` | Search / filter |
 | Esc / Ctrl+C | Quit |
+
+## APIs & Documentation
+
+MTOP talks to two Cloud.ru services: the **Distributed Train public API** (jobs, allocations, logs) and the **Monitoring service API** (per-job GPU metrics for the **U** column).
+
+### Distributed Train public API
+
+Base URL: [https://api.ai.cloud.ru](https://api.ai.cloud.ru)
+
+| Endpoint | Used for |
+|----------|----------|
+| `POST /public/v2/service_auth` | Service-account token (`cloud/auth.py`) |
+| `GET /public/v2/jobs` | Job list (`cloud/jobs.py`) |
+| `GET /public/v2/jobs/{job_name}/logs` | Job logs (`cloud/logs.py`) |
+| `DELETE /public/v2/jobs/{job_name}` | Stop job (`cloud/jobs.py`) |
+| `GET /public/v2/allocations` | Allocation list; provides `project_id` for monitoring (`cloud/allocations.py`) |
+| `GET /public/v2/allocations/{allocation_id}/resources_status` | Allocation GPU occupancy bar (`cloud/allocations.py`) |
+
+Docs:
+- [Distributed Train API reference](https://cloud.ru/docs/aicloud/mlspace/concepts/api)
+- [Cloud.ru AI API base](https://api.ai.cloud.ru)
+
+Auth: Bearer token from `service_auth`, plus `x-api-key` and `x-workspace-id` headers (from `creds.toml`).
+
+### Monitoring service API (GPU utilization)
+
+Implementation: `cloud/monitoring.py`
+
+Docs:
+- [Distributed Train monitoring metrics](https://cloud.ru/docs/aicloud/mlspace/concepts/monitoring__monitoring-metrics) — metric names, labels, and types
+- [Get metric history (`export_metrics`)](https://cloud.ru/docs/service-monitoring/ug/topics/guides__metrics__get__history) — primary endpoint used by MTOP
+- [Monitoring service API overview](https://cloud.ru/docs/service-monitoring/ug/topics/api-ref)
+- [Distributed Train dashboards](https://cloud.ru/docs/aicloud/mlspace/concepts/monitoring__dashboards) — same metrics in the web UI
+
+**Endpoint used:**
+
+```
+GET https://monitoring.api.cloud.ru/v1/{project_id}/export_metrics
+  ?match=<PromQL selector>
+  &start=<unix_ms>
+  &end=<unix_ms>
+Authorization: Bearer <service_auth token>
+```
+
+**`project_id` resolution:** read from the allocation record returned by `GET /v2/allocations` (field `project_id` on the allocation matching `allocation_id` in `config.toml`). Can be overridden by setting `project_id` in `config.toml`.
+
+**Metric for the U column:** `mls_DCGM_FI_DEV_GPU_UTIL` (DCGM GPU compute utilization %, gauge). Other useful metrics from the same source: `mls_DCGM_FI_DEV_FB_USED` (VRAM), `mls_DCGM_FI_DEV_POWER_USAGE`.
+
+**Typical `match` filter:**
+
+```promql
+mls_DCGM_FI_DEV_GPU_UTIL{product_type="mlspace",product_instance_type="job",workspace_id="<workspace_id>"}
+```
+
+Per-job fallback adds `product_instance_name="<job_name>"`. Key labels:
+
+| Label | Meaning |
+|-------|---------|
+| `product_instance_name` | Job name (matches `job_name` from the jobs API) |
+| `product_instance_type` | `job` or `jupyter_server` |
+| `workspace_id` | Workspace UUID |
+| `allocation` | Allocation name |
+| `gpu` | GPU device index |
+
+**Response format:** newline-delimited JSON (one time series per line):
+
+```json
+{"metric": {"__name__": "mls_DCGM_FI_DEV_GPU_UTIL", "product_instance_name": "lm-mpi-job-...", ...}, "values": [97, 98, ...], "timestamps": [1783608948857, ...]}
+```
+
+**API constraints:**
+- Max export window: **24 hours** per request
+- `match` must be a plain selector (no aggregation functions or range vectors)
+- Same service-account Bearer token works for this endpoint
+
+**How the U column is computed:**
+- **Running jobs:** average GPU % over the last hour up to now
+- **Stopped / completed / failed jobs:** average over the last hour the job was alive — window `[max(created_dt, end − 1h), end]`, where `end` is `completed_dt` (fallback: `updated_dt` or `created_dt + duration`)
+- Values are averaged across all GPUs for the job within that window
+- Fetches run in a **background thread**; running jobs appear first (~1s), historical jobs fill in progressively
+- Display: `85%` = measured, `..` = loading (running only), `?` = no monitoring data for that window
+
+**Not used (auth failed with service token):** Grafana-compatible `query_range` at `https://monitoring.api.cloud.ru/grafana/v2/{project_id}/api/v1/query_range` — kept as a code fallback only.

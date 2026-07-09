@@ -19,6 +19,7 @@ class Config:
 
     region = cfg.get("region")
     allocation_id = cfg.get("allocation_id")
+    project_id = cfg.get("project_id")
 
 
 config = Config()

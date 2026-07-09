@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+from mtop.cloud.allocations import get_allocations
+from mtop.cloud.auth import get_token
+from mtop.config import config as cfg
+
+GPU_UTIL_METRIC = "mls_DCGM_FI_DEV_GPU_UTIL"
+HISTORY_WINDOW_SECONDS = 3600
+MAX_EXPORT_RANGE_MS = 24 * 3600 * 1000
+REFRESH_INTERVAL_SECONDS = 60
+FALLBACK_WORKERS = 10
+
+_project_id_cache: str | None = None
+_running_cache: dict[str, float] = {}
+_historical_cache: dict[str, float] = {}
+_historical_attempted: set[str] = set()
+_running_updated_at = 0.0
+_updating = False
+_lock = threading.Lock()
+
+
+def _get_project_id() -> str | None:
+    global _project_id_cache
+    if _project_id_cache:
+        return _project_id_cache
+
+    if getattr(cfg, "project_id", None):
+        _project_id_cache = cfg.project_id
+        return _project_id_cache
+
+    access_token = get_token()
+    allocations = get_allocations(
+        access_token, cfg.workspace_api_key, cfg.workspace_id
+    )
+    if not isinstance(allocations, list):
+        return None
+
+    for allocation in allocations:
+        if allocation.get("id") == cfg.allocation_id:
+            _project_id_cache = allocation.get("project_id")
+            return _project_id_cache
+
+    return None
+
+
+def _build_match_filter(extra_labels: dict[str, str] | None = None) -> str:
+    labels = [
+        'product_type="mlspace"',
+        'product_instance_type="job"',
+        f'workspace_id="{cfg.workspace_id}"',
+    ]
+    if extra_labels:
+        for key, value in extra_labels.items():
+            labels.append(f'{key}="{value}"')
+    return f"{GPU_UTIL_METRIC}{{{','.join(labels)}}}"
+
+
+def _parse_dt(value: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _duration_seconds(duration: str) -> int | None:
+    if not duration:
+        return None
+    try:
+        return int(str(duration).rstrip("s"))
+    except ValueError:
+        return None
+
+
+def job_gpu_util_window(job: dict) -> tuple[int, int] | None:
+    """Return (start_ms, end_ms) for the last hour the job was alive."""
+    created = _parse_dt(job.get("created_dt", ""))
+    if not created:
+        return None
+
+    status = job.get("status", "")
+    now = datetime.now(timezone.utc)
+
+    if status == "Running":
+        end = now
+    elif status == "Pending":
+        return None
+    else:
+        end = _parse_dt(job.get("completed_dt", ""))
+        if not end:
+            end = _parse_dt(job.get("updated_dt", ""))
+        if not end:
+            seconds = _duration_seconds(job.get("duration", ""))
+            if seconds is None:
+                return None
+            end = created + timedelta(seconds=seconds)
+
+    window_start = max(created, end - timedelta(seconds=HISTORY_WINDOW_SECONDS))
+    return int(window_start.timestamp() * 1000), int(end.timestamp() * 1000)
+
+
+def _group_job_windows(
+    job_windows: dict[str, tuple[int, int]],
+) -> list[dict[str, tuple[int, int]]]:
+    """Pack jobs into fetch groups that each fit within MAX_EXPORT_RANGE_MS."""
+    if not job_windows:
+        return []
+
+    items = sorted(job_windows.items(), key=lambda item: item[1][0])
+    groups: list[dict[str, tuple[int, int]]] = []
+    current: dict[str, tuple[int, int]] = {}
+    group_start = group_end = 0
+
+    for job_name, (start_ms, end_ms) in items:
+        if not current:
+            current = {job_name: (start_ms, end_ms)}
+            group_start, group_end = start_ms, end_ms
+            continue
+
+        next_start = min(group_start, start_ms)
+        next_end = max(group_end, end_ms)
+        if next_end - next_start <= MAX_EXPORT_RANGE_MS:
+            current[job_name] = (start_ms, end_ms)
+            group_start, group_end = next_start, next_end
+        else:
+            groups.append(current)
+            current = {job_name: (start_ms, end_ms)}
+            group_start, group_end = start_ms, end_ms
+
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _parse_export_metrics_response(text: str) -> list[dict]:
+    series = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if "metric" in obj and "values" in obj:
+            series.append(obj)
+    return series
+
+
+def _average_util_by_job(
+    series: list[dict], job_windows: dict[str, tuple[int, int]]
+) -> dict[str, float]:
+    job_values: dict[str, list[float]] = defaultdict(list)
+    for entry in series:
+        metric = entry.get("metric", {})
+        job_name = metric.get("product_instance_name")
+        if not job_name or job_name not in job_windows:
+            continue
+
+        start_ms, end_ms = job_windows[job_name]
+        timestamps = entry.get("timestamps", [])
+        values = entry.get("values", [])
+        for ts, value in zip(timestamps, values):
+            try:
+                ts_ms = int(ts)
+                if start_ms <= ts_ms <= end_ms:
+                    job_values[job_name].append(float(value))
+            except (TypeError, ValueError):
+                continue
+
+    return {
+        job_name: round(sum(values) / len(values), 1)
+        for job_name, values in job_values.items()
+        if values
+    }
+
+
+def fetch_export_metrics_series(
+    match: str, start_ms: int, end_ms: int
+) -> list[dict] | None:
+    project_id = _get_project_id()
+    if not project_id:
+        logging.warning("monitoring: project_id not resolved")
+        return None
+
+    url = f"https://monitoring.api.cloud.ru/v1/{project_id}/export_metrics"
+    headers = {"Authorization": f"Bearer {get_token()}"}
+    params = {"match": match, "start": start_ms, "end": end_ms}
+
+    try:
+        response = requests.get(url, headers=headers, params=params, timeout=60)
+        if response.status_code != 200:
+            logging.warning(
+                "monitoring: export_metrics failed with status %s: %s",
+                response.status_code,
+                response.text[:200],
+            )
+            return None
+        return _parse_export_metrics_response(response.text)
+    except requests.exceptions.RequestException as exc:
+        logging.warning("monitoring: export_metrics request failed: %s", exc)
+        return None
+
+
+def _fetch_util_for_window_group(
+    job_windows: dict[str, tuple[int, int]],
+) -> dict[str, float]:
+    start_ms = min(window[0] for window in job_windows.values())
+    end_ms = max(window[1] for window in job_windows.values())
+    series = fetch_export_metrics_series(_build_match_filter(), start_ms, end_ms)
+    if series is None:
+        return {}
+    return _average_util_by_job(series, job_windows)
+
+
+def _fetch_util_for_job(job_name: str, window: tuple[int, int]) -> float | None:
+    start_ms, end_ms = window
+    match = _build_match_filter({"product_instance_name": job_name})
+    series = fetch_export_metrics_series(match, start_ms, end_ms)
+    if not series:
+        return None
+    util_by_job = _average_util_by_job(series, {job_name: window})
+    return util_by_job.get(job_name)
+
+
+def _fetch_running_util(jobs: list) -> dict[str, float]:
+    job_windows: dict[str, tuple[int, int]] = {}
+    for job in jobs:
+        if job.get("status") != "Running":
+            continue
+        window = job_gpu_util_window(job)
+        job_name = job.get("job_name")
+        if window and job_name:
+            job_windows[job_name] = window
+
+    if not job_windows:
+        return {}
+
+    groups = _group_job_windows(job_windows)
+    util_by_job: dict[str, float] = {}
+    for group in groups:
+        util_by_job.update(_fetch_util_for_window_group(group))
+    return util_by_job
+
+
+def _fetch_historical_util(jobs: list) -> None:
+    job_windows: dict[str, tuple[int, int]] = {}
+    for job in jobs:
+        job_name = job.get("job_name")
+        if not job_name or job_name in _historical_attempted:
+            continue
+        window = job_gpu_util_window(job)
+        if window:
+            job_windows[job_name] = window
+
+    if not job_windows:
+        return
+
+    util_by_job: dict[str, float] = {}
+    for group in _group_job_windows(job_windows):
+        group_util = _fetch_util_for_window_group(group)
+        util_by_job.update(group_util)
+        if group_util:
+            _merge_util_updates(group_util, historical=True)
+
+    missing = {
+        job_name: window
+        for job_name, window in job_windows.items()
+        if job_name not in util_by_job
+    }
+    if missing:
+        with ThreadPoolExecutor(max_workers=FALLBACK_WORKERS) as executor:
+            futures = {
+                executor.submit(_fetch_util_for_job, job_name, window): job_name
+                for job_name, window in missing.items()
+            }
+            for future in as_completed(futures):
+                job_name = futures[future]
+                try:
+                    util = future.result()
+                except Exception as exc:
+                    logging.warning(
+                        "monitoring: fallback fetch failed for %s: %s",
+                        job_name,
+                        exc,
+                    )
+                    util = None
+                if util is not None:
+                    util_by_job[job_name] = util
+                    _merge_util_updates({job_name: util}, historical=True)
+
+    with _lock:
+        _historical_attempted.update(job_windows.keys())
+
+
+def _merge_util_updates(updates: dict[str, float], historical: bool = False) -> None:
+    with _lock:
+        if historical:
+            _historical_cache.update(updates)
+        else:
+            global _running_updated_at
+            _running_cache.update(updates)
+            _running_updated_at = time.time()
+
+
+def _refresh_gpu_utilization(jobs: list) -> None:
+    global _updating
+    try:
+        running_jobs = [job for job in jobs if job.get("status") == "Running"]
+        historical_jobs = [
+            job
+            for job in jobs
+            if job.get("status") not in ("Running", "Pending")
+        ]
+
+        running_util = _fetch_running_util(running_jobs)
+        _merge_util_updates(running_util, historical=False)
+
+        _fetch_historical_util(historical_jobs)
+    finally:
+        with _lock:
+            _updating = False
+
+
+def _schedule_refresh(jobs: list) -> None:
+    global _updating
+    with _lock:
+        now = time.time()
+        needs_running_refresh = now - _running_updated_at >= REFRESH_INTERVAL_SECONDS
+        needs_historical = any(
+            job.get("status") not in ("Running", "Pending")
+            and job.get("job_name") not in _historical_attempted
+            for job in jobs
+        )
+        if _updating or (not needs_running_refresh and not needs_historical):
+            return
+        _updating = True
+
+    threading.Thread(
+        target=_refresh_gpu_utilization, args=(jobs,), daemon=True
+    ).start()
+
+
+def get_job_gpu_utilization(jobs: list) -> dict[str, float]:
+    """Return cached GPU utilization; refresh runs in the background."""
+    _schedule_refresh(jobs)
+
+    result: dict[str, float] = {}
+    with _lock:
+        for job in jobs:
+            job_name = job.get("job_name")
+            if not job_name:
+                continue
+            if job.get("status") == "Running":
+                if job_name in _running_cache:
+                    result[job_name] = _running_cache[job_name]
+            elif job_name in _historical_cache:
+                result[job_name] = _historical_cache[job_name]
+    return result
+
+
+def is_gpu_util_loading() -> bool:
+    with _lock:
+        return _updating
