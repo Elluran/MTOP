@@ -133,3 +133,56 @@ def delete_job(
 
     except requests.exceptions.RequestException as e:
         return {"error_code": -1, "error_message": str(e), "status_code": None}
+
+
+def restart_job(
+    job_name: str,
+    api_key: str,
+    workspace_id: str,
+):
+    """
+    Restart a job by its name.
+
+    A new job is created with the same parameters as the parent job.
+
+    Args:
+        job_name (str): Name of the job to restart.
+        api_key (str): API key for the user's workspace.
+        workspace_id (str): Workspace ID (x-workspace-id).
+
+    Returns:
+        dict: Restart confirmation (includes new job_name) or error information.
+    """
+    url = "https://api.ai.cloud.ru/public/v2/jobs/restart"
+    access_token = get_token()
+
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "x-api-key": api_key,
+        "x-workspace-id": workspace_id,
+        "Content-Type": "application/json",
+    }
+    payload = {"job_name": job_name}
+
+    try:
+        response = requests.post(url, headers=headers, json=payload)
+
+        if response.status_code == 200:
+            return response.json()
+        elif response.status_code in [401, 429, 500]:
+            return {
+                "error_code": response.json().get("error_code"),
+                "error_message": response.json().get("error_message"),
+                "status_code": response.status_code,
+            }
+        elif response.status_code == 422:
+            return {"detail": response.json().get("detail"), "status_code": 422}
+        else:
+            return {
+                "error_code": -1,
+                "error_message": "Unexpected response from server.",
+                "status_code": response.status_code,
+            }
+
+    except requests.exceptions.RequestException as e:
+        return {"error_code": -1, "error_message": str(e), "status_code": None}

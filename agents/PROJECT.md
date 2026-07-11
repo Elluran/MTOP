@@ -14,6 +14,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
   - View logs via the API
   - View logs from NFS (`~/.mlspace-logs/`)
   - SSH to rank 0 via `mlspace ssh by-rank`
+  - Restart a job (creates a new job with the same parameters), with confirmation
   - Stop (delete) a job, with confirmation
 - **Color-coded statuses** — Running, Starting, completed, failed, and other states are highlighted in the job table.
 - **Color-coded priorities** — Queue priority (`priority_class` from the API) is shown in a compact **P** column as H (high, red), M (medium, green), or L (low, yellow).
@@ -34,7 +35,7 @@ mtop/
     ├── get_nfs_logs.py     # Resolves log file paths on NFS for a job
     ├── cloud/              # Cloud.ru API client layer
     │   ├── auth.py         # Service auth and token caching
-    │   ├── jobs.py         # list_jobs, delete_job
+    │   ├── jobs.py         # list_jobs, delete_job, restart_job
     │   ├── allocations.py  # Allocation list and GPU resource status
     │   ├── monitoring.py   # Per-job GPU utilization from the Monitoring API
     │   └── logs.py         # Fetch job logs from the API
@@ -75,6 +76,7 @@ Base URL: [https://api.ai.cloud.ru](https://api.ai.cloud.ru)
 | `GET /public/v2/jobs` | Job list (`cloud/jobs.py`) |
 | `GET /public/v2/jobs/{job_name}/logs` | Job logs (`cloud/logs.py`) |
 | `DELETE /public/v2/jobs/{job_name}` | Stop job (`cloud/jobs.py`) |
+| `POST /public/v2/jobs/restart` | Restart job (`cloud/jobs.py`) |
 | `GET /public/v2/allocations` | Allocation list; provides `project_id` for monitoring (`cloud/allocations.py`) |
 | `GET /public/v2/allocations/{allocation_id}/resources_status` | Allocation GPU occupancy bar (`cloud/allocations.py`) |
 

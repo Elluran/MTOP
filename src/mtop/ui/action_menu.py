@@ -1,13 +1,20 @@
 import curses
 import subprocess
 from mtop.text_utils import wrap_text
-from mtop.cloud.jobs import delete_job
+from mtop.cloud.jobs import delete_job, restart_job
 from mtop.config import config as cfg
 from mtop.ui.logs_screen import show_logs_screen
+from mtop.ui.notifications import show_notification
 
 
-def show_confirmation_dialog(stdscr, job_name: str) -> bool:
-    """Show confirmation dialog for stopping a job. Returns True if confirmed."""
+def show_confirmation_dialog(
+    stdscr,
+    job_name: str,
+    *,
+    title: str = "Confirm Stop Job",
+    prompt: str = "Are you sure you want to stop:",
+) -> bool:
+    """Show a yes/no confirmation dialog. Returns True if confirmed."""
     height, width = stdscr.getmaxyx()
     dialog_width = min(60, width - 4)
     dialog_height = 10
@@ -20,10 +27,10 @@ def show_confirmation_dialog(stdscr, job_name: str) -> bool:
     dialog_win.box()
 
     # Title and message
-    dialog_win.addstr(1, 2, "Confirm Stop Job", curses.color_pair(5) | curses.A_BOLD)
+    dialog_win.addstr(1, 2, title, curses.color_pair(5) | curses.A_BOLD)
 
     wrapped_name = wrap_text(job_name, dialog_width - 4)
-    dialog_win.addstr(3, 2, "Are you sure you want to stop:", curses.color_pair(2))
+    dialog_win.addstr(3, 2, prompt, curses.color_pair(2))
     for i, line in enumerate(wrapped_name[:2]):
         dialog_win.addstr(4 + i, 2, line, curses.color_pair(2))
 
@@ -78,7 +85,7 @@ def show_action_menu(jobs_data, selected_job, stdscr):
 
     wrapped_description = wrap_text(job_description, menu_width - 4)
 
-    num_of_actions = 5
+    num_of_actions = 6
     header_height = 1
     margin = 3
     name_height = 1
@@ -131,7 +138,14 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
     current_line += 2
 
     # Menu options
-    options = ["Show logs", "Show NFS logs", "SSH rank 0", "Stop Job", "Cancel"]
+    options = [
+        "Show logs",
+        "Show NFS logs",
+        "SSH rank 0",
+        "Restart Job",
+        "Stop Job",
+        "Cancel",
+    ]
     selected_option_idx = 0
 
     def curr_option():
@@ -157,7 +171,32 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
         elif key == curses.KEY_DOWN and selected_option_idx < len(options) - 1:
             selected_option_idx += 1
         elif key == ord("\n") or key == curses.KEY_ENTER:
-            if curr_option() == "Stop Job":
+            if curr_option() == "Restart Job":
+                menu_win.clear()
+                del menu_win
+                if show_confirmation_dialog(
+                    stdscr,
+                    job_name,
+                    title="Confirm Restart Job",
+                    prompt="Restart job (creates a new job with same params):",
+                ):
+                    result = restart_job(
+                        job_name,
+                        cfg.workspace_api_key,
+                        cfg.workspace_id,
+                    )
+                    if "job_name" in result:
+                        show_notification(
+                            stdscr, f"Job restarted: {result['job_name']}"
+                        )
+                    elif result.get("error_message"):
+                        show_notification(
+                            stdscr, f"Restart failed: {result['error_message']}"
+                        )
+                    else:
+                        show_notification(stdscr, "Restart failed")
+                return
+            elif curr_option() == "Stop Job":
                 menu_win.clear()
                 del menu_win
                 if show_confirmation_dialog(stdscr, job_name):
@@ -167,7 +206,6 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                         cfg.workspace_api_key,
                         cfg.workspace_id,
                     )
-                    # self.show_notification(f"Job stopped: {truncate_text(job_name, 40)}")
                 return
             elif curr_option() == "Show logs":
                 menu_win.clear()
@@ -197,7 +235,7 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 break
         elif key == 27:  # ESC
             break
-        elif key in [ord(str(i)) for i in range(1, 6)]:
+        elif key in [ord(str(i)) for i in range(1, 7)]:
             selected_option_idx = int(chr(key)) - 1
 
     menu_win.clear()
