@@ -8,7 +8,7 @@ import time
 import logging
 
 from mtop.cloud import allocations
-from mtop.cloud.jobs import list_jobs, JOB_STATUSES
+from mtop.cloud.jobs import list_jobs, JOB_STATUSES, jobs_from_list_response
 from mtop.cloud.monitoring import (
     apply_display_status,
     get_job_gpu_utilization,
@@ -33,6 +33,8 @@ class JobMonitor:
         self.setup_signal_handlers()
         self.search_query = ""
         self.current_status_idx = 0  # set to All
+        self.all_jobs_data = []
+        self.jobs_error = None
         self.height, self.width = stdscr.getmaxyx()
         self.jobs_window = curses.newwin(self.height - 8, self.width, 7, 0)
 
@@ -119,6 +121,9 @@ class JobMonitor:
         self.stdscr.addstr(0, 0, header, curses.color_pair(3) | curses.A_BOLD)
         # self.stdscr.addstr(1, 0, "="*min(len(header), width-1), curses.color_pair(3))
         self.stdscr.addstr(1, 0, "─" * width, curses.color_pair(3))
+        if self.jobs_error:
+            error_text = f"API error: {self.jobs_error} (showing cached jobs, retrying...)"
+            self.stdscr.addstr(2, 0, error_text[: width - 1], curses.color_pair(5))
 
     def draw_footer(self):
         """Draw the footer with GPU total and instructions."""
@@ -244,12 +249,19 @@ class JobMonitor:
             filter_status = JOB_STATUSES[self.current_status_idx]
             status = self.api_status_filter(filter_status)
 
-            self.all_jobs_data = list_jobs(
-                api_key=cfg.workspace_api_key,
-                workspace_id=cfg.workspace_id,
-                region=cfg.region,
-                status=status,
-            )["jobs"]
+            jobs, error = jobs_from_list_response(
+                list_jobs(
+                    api_key=cfg.workspace_api_key,
+                    workspace_id=cfg.workspace_id,
+                    region=cfg.region,
+                    status=status,
+                )
+            )
+            if error:
+                self.jobs_error = error
+            else:
+                self.jobs_error = None
+                self.all_jobs_data = jobs
 
             gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
             self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)

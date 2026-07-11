@@ -15,6 +15,18 @@ JOB_STATUSES = [
 ]
 
 
+def jobs_from_list_response(response):
+    """Extract jobs from a list_jobs() result. Returns (jobs, error_message)."""
+    if not isinstance(response, dict):
+        return [], "Failed to fetch jobs"
+    if "jobs" in response:
+        return response["jobs"], None
+    error = response.get("error_message") or response.get("detail")
+    if isinstance(error, list):
+        error = str(error)
+    return [], error or "Failed to fetch jobs"
+
+
 @cooldown(interval=10)
 def list_jobs(
     api_key: str,
@@ -60,16 +72,38 @@ def list_jobs(
 
     try:
         response = requests.get(url, headers=headers, params=params)
+        try:
+            data = response.json()
+        except ValueError:
+            return {
+                "error_code": -1,
+                "error_message": "Invalid JSON response from server.",
+                "status_code": response.status_code,
+            }
+
         if response.status_code == 200:
-            return response.json()
+            if isinstance(data, dict):
+                return data
+            return {
+                "error_code": -1,
+                "error_message": "Unexpected response format from server.",
+                "status_code": response.status_code,
+            }
         elif response.status_code in [401, 429, 500]:
             return {
-                "error_code": response.json().get("error_code"),
-                "error_message": response.json().get("error_message"),
+                "error_code": data.get("error_code") if isinstance(data, dict) else None,
+                "error_message": (
+                    data.get("error_message")
+                    if isinstance(data, dict)
+                    else "Unexpected response from server."
+                ),
                 "status_code": response.status_code,
             }
         elif response.status_code == 422:
-            return {"detail": response.json().get("detail"), "status_code": 422}
+            return {
+                "detail": data.get("detail") if isinstance(data, dict) else None,
+                "status_code": 422,
+            }
         else:
             return {
                 "error_code": -1,
