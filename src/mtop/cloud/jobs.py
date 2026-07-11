@@ -7,6 +7,7 @@ JOB_STATUSES = [
     "ALL",
     "Running",
     "Pending",
+    "Starting",
     "Completed",
     "Failed",
     "Stopped",

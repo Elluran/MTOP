@@ -9,7 +9,11 @@ import logging
 
 from mtop.cloud import allocations
 from mtop.cloud.jobs import list_jobs, JOB_STATUSES
-from mtop.cloud.monitoring import get_job_gpu_utilization, is_gpu_util_loading
+from mtop.cloud.monitoring import (
+    apply_display_status,
+    get_job_gpu_utilization,
+    is_gpu_util_loading,
+)
 
 from .config import config as cfg
 from mtop.ui.job_list import draw_job_list
@@ -48,7 +52,7 @@ class JobMonitor:
             # Check relevant fields
             name = str(job.get("job_name", "")).lower()
             desc = str(job.get("job_desc", "")).lower()
-            status = str(job.get("status", "")).lower()
+            status = str(job.get("display_status", job.get("status", ""))).lower()
             instance = str(job.get("instance_type", "")).lower()
 
             if (
@@ -59,6 +63,22 @@ class JobMonitor:
             ):
                 filtered.append(job)
         return filtered
+
+    def filter_by_status(self, jobs, filter_status):
+        if filter_status == "ALL":
+            return jobs
+        return [
+            job
+            for job in jobs
+            if job.get("display_status", job.get("status")) == filter_status
+        ]
+
+    def api_status_filter(self, filter_status):
+        if filter_status == "ALL":
+            return []
+        if filter_status in ("Pending", "Starting"):
+            return ["Pending"]
+        return [filter_status]
 
     def enrich_jobs_with_gpu_util(self, jobs, util_by_job):
         if not util_by_job:
@@ -221,10 +241,8 @@ class JobMonitor:
         self.stdscr.timeout(200)
 
         while True:
-            if JOB_STATUSES[self.current_status_idx] == "ALL":
-                status = []
-            else:
-                status = [JOB_STATUSES[self.current_status_idx]]
+            filter_status = JOB_STATUSES[self.current_status_idx]
+            status = self.api_status_filter(filter_status)
 
             self.all_jobs_data = list_jobs(
                 api_key=cfg.workspace_api_key,
@@ -235,6 +253,10 @@ class JobMonitor:
 
             gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
             self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)
+            apply_display_status(self.all_jobs_data)
+            self.all_jobs_data = self.filter_by_status(
+                self.all_jobs_data, filter_status
+            )
 
             self.jobs_data = self.apply_filter(self.all_jobs_data, self.search_query)
 

@@ -13,6 +13,8 @@ def get_status_color(status, is_selected, default):
         return curses.color_pair(4)
     elif status == "Pending":
         return curses.color_pair(3)
+    elif status == "Starting":
+        return curses.color_pair(6)
     elif status == "Failed" or status == "Terminated":
         return curses.color_pair(5)
     elif status == "Stopped":
@@ -242,6 +244,8 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         for header in headers:
             if header == "P":
                 text = priority_symbol(job.get("priority_class", "medium"))
+            elif header == "Status":
+                text = str(job.get("display_status", job.get("status", "")))
             elif header == "U":
                 text = format_gpu_util(
                     job.get("gpu_util"), job.get("gpu_util_pending", False)

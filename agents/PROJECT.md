@@ -7,7 +7,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ## Features
 
 - **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**U** column), instance type, and duration.
-- **Status filtering** — Cycle through ALL, Running, Pending, Completed, Failed, Stopped, and Terminated with Tab / Shift+Tab.
+- **Status filtering** — Cycle through ALL, Running, Pending, Starting, Completed, Failed, Stopped, and Terminated with Tab / Shift+Tab. **Starting** is inferred for API `Pending` jobs that already have pods (via monitoring); true queue-wait jobs stay **Pending**.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
 - **GPU usage bar** — Displays current vs. total GPU utilization for the configured allocation.
 - **Per-job actions** (Enter on a job):
@@ -15,7 +15,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
   - View logs from NFS (`~/.mlspace-logs/`)
   - SSH to rank 0 via `mlspace ssh by-rank`
   - Stop (delete) a job, with confirmation
-- **Color-coded statuses** — Running, completed, failed, and other states are highlighted in the job table.
+- **Color-coded statuses** — Running, Starting, completed, failed, and other states are highlighted in the job table.
 - **Color-coded priorities** — Queue priority (`priority_class` from the API) is shown in a compact **P** column as H (high, red), M (medium, green), or L (low, yellow).
 - **Cached authentication** — Service-account tokens are obtained once and stored in `token.json` until expiry.
 
@@ -107,6 +107,8 @@ Authorization: Bearer <service_auth token>
 **`project_id` resolution:** read from the allocation record returned by `GET /v2/allocations` (field `project_id` on the allocation matching `allocation_id` in `config.toml`). Can be overridden by setting `project_id` in `config.toml`.
 
 **Metric for the U column:** `mls_DCGM_FI_DEV_GPU_UTIL` (DCGM GPU compute utilization %, gauge). Other useful metrics from the same source: `mls_DCGM_FI_DEV_FB_USED` (VRAM), `mls_DCGM_FI_DEV_POWER_USAGE`.
+
+**Starting status detection:** `mls_kube_pod_status_phase` with `phase="Running"` and latest value `1`. If the jobs API reports `Pending` but monitoring shows a live Running pod for that `product_instance_name`, MTOP displays **Starting** (container is up, API status lagging). Stale pod specs from failed/requeued jobs (k8s `Pending` only) are ignored.
 
 **Typical `match` filter:**
 

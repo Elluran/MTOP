@@ -15,16 +15,20 @@ from mtop.cloud.auth import get_token
 from mtop.config import config as cfg
 
 GPU_UTIL_METRIC = "mls_DCGM_FI_DEV_GPU_UTIL"
+POD_PHASE_METRIC = "mls_kube_pod_status_phase"
 HISTORY_WINDOW_SECONDS = 3600
 MAX_EXPORT_RANGE_MS = 24 * 3600 * 1000
 REFRESH_INTERVAL_SECONDS = 60
+POD_LOOKBACK_SECONDS = 300
 FALLBACK_WORKERS = 10
 
 _project_id_cache: str | None = None
 _running_cache: dict[str, float] = {}
 _historical_cache: dict[str, float] = {}
 _historical_attempted: set[str] = set()
+_pod_cache: set[str] = set()
 _running_updated_at = 0.0
+_pod_updated_at = 0.0
 _updating = False
 _lock = threading.Lock()
 
@@ -53,7 +57,10 @@ def _get_project_id() -> str | None:
     return None
 
 
-def _build_match_filter(extra_labels: dict[str, str] | None = None) -> str:
+def _build_match_filter(
+    metric: str = GPU_UTIL_METRIC,
+    extra_labels: dict[str, str] | None = None,
+) -> str:
     labels = [
         'product_type="mlspace"',
         'product_instance_type="job"',
@@ -62,7 +69,7 @@ def _build_match_filter(extra_labels: dict[str, str] | None = None) -> str:
     if extra_labels:
         for key, value in extra_labels.items():
             labels.append(f'{key}="{value}"')
-    return f"{GPU_UTIL_METRIC}{{{','.join(labels)}}}"
+    return f"{metric}{{{','.join(labels)}}}"
 
 
 def _parse_dt(value: str) -> datetime | None:
@@ -234,6 +241,33 @@ def _fetch_util_for_job(job_name: str, window: tuple[int, int]) -> float | None:
     return util_by_job.get(job_name)
 
 
+def _job_names_starting(series: list[dict]) -> set[str]:
+    """Jobs with a live Running pod (container up, API may still say Pending)."""
+    names: set[str] = set()
+    for entry in series:
+        metric = entry.get("metric", {})
+        if metric.get("phase") != "Running":
+            continue
+        values = entry.get("values") or []
+        if not values or values[-1] != 1:
+            continue
+        job_name = metric.get("product_instance_name")
+        if job_name:
+            names.add(job_name)
+    return names
+
+
+def _fetch_pending_starting() -> set[str]:
+    now_ms = int(time.time() * 1000)
+    start_ms = now_ms - POD_LOOKBACK_SECONDS * 1000
+    series = fetch_export_metrics_series(
+        _build_match_filter(POD_PHASE_METRIC), start_ms, now_ms
+    )
+    if series is None:
+        return set()
+    return _job_names_starting(series)
+
+
 def _fetch_running_util(jobs: list) -> dict[str, float]:
     job_windows: dict[str, tuple[int, int]] = {}
     for job in jobs:
@@ -314,6 +348,14 @@ def _merge_util_updates(updates: dict[str, float], historical: bool = False) -> 
             _running_updated_at = time.time()
 
 
+def _merge_pod_updates(updates: set[str]) -> None:
+    global _pod_updated_at
+    with _lock:
+        _pod_cache.clear()
+        _pod_cache.update(updates)
+        _pod_updated_at = time.time()
+
+
 def _refresh_gpu_utilization(jobs: list) -> None:
     global _updating
     try:
@@ -323,9 +365,13 @@ def _refresh_gpu_utilization(jobs: list) -> None:
             for job in jobs
             if job.get("status") not in ("Running", "Pending")
         ]
+        has_pending = any(job.get("status") == "Pending" for job in jobs)
 
         running_util = _fetch_running_util(running_jobs)
         _merge_util_updates(running_util, historical=False)
+
+        if has_pending:
+            _merge_pod_updates(_fetch_pending_starting())
 
         _fetch_historical_util(historical_jobs)
     finally:
@@ -338,12 +384,18 @@ def _schedule_refresh(jobs: list) -> None:
     with _lock:
         now = time.time()
         needs_running_refresh = now - _running_updated_at >= REFRESH_INTERVAL_SECONDS
+        needs_pod_refresh = (
+            any(job.get("status") == "Pending" for job in jobs)
+            and now - _pod_updated_at >= REFRESH_INTERVAL_SECONDS
+        )
         needs_historical = any(
             job.get("status") not in ("Running", "Pending")
             and job.get("job_name") not in _historical_attempted
             for job in jobs
         )
-        if _updating or (not needs_running_refresh and not needs_historical):
+        if _updating or (
+            not needs_running_refresh and not needs_pod_refresh and not needs_historical
+        ):
             return
         _updating = True
 
@@ -373,3 +425,19 @@ def get_job_gpu_utilization(jobs: list) -> dict[str, float]:
 def is_gpu_util_loading() -> bool:
     with _lock:
         return _updating
+
+
+def get_jobs_starting() -> set[str]:
+    with _lock:
+        return set(_pod_cache)
+
+
+def apply_display_status(jobs: list) -> None:
+    """Set display_status; Pending jobs with a Running pod become Starting."""
+    jobs_starting = get_jobs_starting()
+    for job in jobs:
+        api_status = job.get("status", "")
+        if api_status == "Pending" and job.get("job_name") in jobs_starting:
+            job["display_status"] = "Starting"
+        else:
+            job["display_status"] = api_status
