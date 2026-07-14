@@ -131,7 +131,8 @@ class JobMonitor:
         # total_gpus = sum(job["GPUs"] for job in self.jobs_data)
         status = JOB_STATUSES[self.current_status_idx]
         filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
-        footer_text = f"[{status}]{filter_text} TAB: Change status | /: Search | ↑↓: Navigate | ENTER: Select | ESC/Ctrl+C: Quit"
+        esc_hint = "ESC: Clear filter" if self.search_query else "ESC/Ctrl+C: Quit"
+        footer_text = f"[{status}]{filter_text} TAB: Change status | /: Search | ↑↓: Navigate | ENTER: Select | {esc_hint}"
         self.stdscr.addstr(
             height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
@@ -234,7 +235,6 @@ class JobMonitor:
                 query += chr(key)
 
         curses.curs_set(0)  # Hide cursor
-        # Restore jobs data based on final confirmed query (or original if ESC)
         self.jobs_data = self.apply_filter(self.all_jobs_data, self.search_query)
         if self.selected_job >= len(self.jobs_data):
             self.selected_job = max(0, len(self.jobs_data) - 1)
@@ -290,7 +290,10 @@ class JobMonitor:
             key = self.stdscr.getch()
 
             if key == 27:
-                break  # It was a real ESC press
+                if self.search_query:
+                    self.search_query = ""
+                else:
+                    break
             elif key == 3:  # Ctrl+C
                 break
             elif key == curses.KEY_UP and self.selected_job > 0:
