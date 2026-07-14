@@ -15,6 +15,8 @@ class Config:
     workspace_id = creds.get("workspace_id")
 
     config_path = script_dir / "config.toml"
+    if not config_path.exists():
+        config_path.write_text("")
     with open(config_path, "r") as file:
         cfg = toml.load(file)
 
@@ -41,6 +43,8 @@ class Config:
         Uses tomlkit to round-trip the document so existing comments and
         formatting are preserved; only the given keys are updated.
         """
+        if not self.config_path.exists():
+            self.config_path.write_text("")
         with open(self.config_path, "r") as file:
             doc = tomlkit.load(file)
 
