@@ -30,28 +30,45 @@ def cooldown(interval=5, skip_waiting_if_none=False):
     return decorator
 
 
-def cached_background_thread():
+def cached_background_thread(blocking_first=False):
+    """Cache a function's result and refresh it on a background thread.
+
+    Callers get the last cached value immediately (``None`` before the first
+    result lands). When ``blocking_first`` is set, the very first call runs
+    synchronously so the caller receives real data instead of ``None`` on
+    startup; all subsequent refreshes still happen in the background.
+    """
+
     def decorator(func: Callable):
         cache = {"value": None, "updating": False}
         lock = threading.Lock()
 
+        def update(*args, **kwargs):
+            try:
+                result = func(*args, **kwargs)
+                with lock:
+                    cache["value"] = result
+            finally:
+                with lock:
+                    cache["updating"] = False
+
         @functools.wraps(func)
         def wrapper(*args, **kwargs) -> Any:
+            run_sync = False
             with lock:
                 if not cache["updating"]:
                     cache["updating"] = True
+                    if blocking_first and cache["value"] is None:
+                        run_sync = True
+                    else:
+                        threading.Thread(
+                            target=update, args=args, kwargs=kwargs, daemon=True
+                        ).start()
 
-                    def update():
-                        try:
-                            result = func(*args, **kwargs)
-                            with lock:
-                                cache["value"] = result
-                        finally:
-                            with lock:
-                                cache["updating"] = False
+            if run_sync:
+                update(*args, **kwargs)
 
-                    threading.Thread(target=update, daemon=True).start()
-
+            with lock:
                 return cache["value"]
 
         return wrapper

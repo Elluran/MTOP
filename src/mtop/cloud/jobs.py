@@ -1,6 +1,6 @@
 import requests
 from .auth import get_token
-from mtop.utils import cooldown
+from mtop.utils import cached_background_thread, cooldown
 
 
 JOB_STATUSES = [
@@ -28,6 +28,7 @@ def jobs_from_list_response(response):
 
 
 @cooldown(interval=10)
+@cached_background_thread(blocking_first=True)
 def list_jobs(
     api_key: str,
     workspace_id: str,
@@ -71,7 +72,7 @@ def list_jobs(
         params["status"] = status
 
     try:
-        response = requests.get(url, headers=headers, params=params)
+        response = requests.get(url, headers=headers, params=params, timeout=60)
         try:
             data = response.json()
         except ValueError:

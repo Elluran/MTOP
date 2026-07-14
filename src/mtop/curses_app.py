@@ -377,19 +377,21 @@ class JobMonitor:
         while True:
             status = self.api_status_filter(self.selected_statuses)
 
-            jobs, error = jobs_from_list_response(
-                list_jobs(
-                    api_key=cfg.workspace_api_key,
-                    workspace_id=cfg.workspace_id,
-                    region=cfg.region,
-                    status=status,
-                )
+            response = list_jobs(
+                api_key=cfg.workspace_api_key,
+                workspace_id=cfg.workspace_id,
+                region=cfg.region,
+                status=status,
             )
-            if error:
-                self.jobs_error = error
-            else:
-                self.jobs_error = None
-                self.all_jobs_data = jobs
+            # The fetch runs in a background thread; None means the first
+            # refresh hasn't landed yet, so keep whatever we already have.
+            if response is not None:
+                jobs, error = jobs_from_list_response(response)
+                if error:
+                    self.jobs_error = error
+                else:
+                    self.jobs_error = None
+                    self.all_jobs_data = jobs
 
             gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
             self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)
