@@ -180,21 +180,11 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                     title="Confirm Restart Job",
                     prompt="Restart job (creates a new job with same params):",
                 ):
-                    result = restart_job(
+                    _ = restart_job(
                         job_name,
                         cfg.workspace_api_key,
                         cfg.workspace_id,
                     )
-                    if "job_name" in result:
-                        show_notification(
-                            stdscr, f"Job restarted: {result['job_name']}"
-                        )
-                    elif result.get("error_message"):
-                        show_notification(
-                            stdscr, f"Restart failed: {result['error_message']}"
-                        )
-                    else:
-                        show_notification(stdscr, "Restart failed")
                 return
             elif curr_option() == "Stop Job":
                 menu_win.clear()
