@@ -169,7 +169,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         "Description",
         "Created",
         "GPUs",
-        "U",
+        "Utlz",
         "Instance Type",
         "Duration",
     ]
@@ -181,7 +181,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         "Description": "job_desc",
         "Created": "created_dt",
         "GPUs": "gpu_count",
-        "U": "gpu_util",
+        "Utlz": "gpu_util",
         "Instance Type": "instance_type",
         "Duration": "duration",
     }
@@ -197,7 +197,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
         "Created": 19,  # Created - "2025-07-19T10:55:59Z" needs 19
         "GPUs": 4,  # GPUs - max expected is 4 chars
-        "U": 4,  # GPU utilization % over the last hour
+        "Utlz": 4,  # GPU utilization % over the last hour
         "Duration": 8,  # Duration - "00:03:42" needs 8, could be longer for days
     }
 
@@ -246,7 +246,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                 text = priority_symbol(job.get("priority_class", "medium"))
             elif header == "Status":
                 text = str(job.get("display_status", job.get("status", "")))
-            elif header == "U":
+            elif header == "Utlz":
                 text = format_gpu_util(
                     job.get("gpu_util"), job.get("gpu_util_pending", False)
                 )
@@ -353,7 +353,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                         if job_idx == selected_job
                         else curses.color_pair(2) | curses.A_DIM
                     )
-                elif headers[col_idx] in ("GPUs", "U"):
+                elif headers[col_idx] in ("GPUs", "Utlz"):
                     display_text = text.rjust(col_width)[:col_width]
                 elif headers[col_idx] == "Status":
                     color = get_status_color(

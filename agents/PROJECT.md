@@ -7,7 +7,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ## Features
 
 - **Workspace selection on startup** — If no workspace is set in `config.toml` (`region` empty/missing), MTOP shows a blocking single-select menu on launch to choose one of `DGX2-MT`, `A100-MT`, `SR003`, `SR004`, `SR005`, `SR006`, or `SR008`. The choice is persisted as `region` in `config.toml`, so the prompt only appears until a workspace is configured; Esc/Ctrl+C at the prompt exits.
-- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**U** column), instance type, and duration.
+- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**Utlz** column), instance type, and duration.
 - **Status, queue & allocation filtering** — Press Tab to open a modal with three sections: **Statuses** (Running, Pending, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`), both multi-select checkboxes, plus **Allocation**, a single-select (radio) list of the allocations the current workspace can access (from `workspace_access` on `/v2/allocations`). Any combination of statuses and queues can be shown at once; exactly one allocation is selected at a time. Status/queue selections are persisted to `config.toml` (`statuses` and `hidden_queues`) and restored on startup; queues are stored as a hidden-set so newly-appearing queues show by default. **Starting** is inferred for API `Pending` jobs that already have pods (via monitoring); true queue-wait jobs stay **Pending**.
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
@@ -68,7 +68,7 @@ mtop/
 
 ## APIs & Documentation
 
-MTOP talks to two Cloud.ru services: the **Distributed Train public API** (jobs, allocations, logs) and the **Monitoring service API** (per-job GPU metrics for the **U** column).
+MTOP talks to two Cloud.ru services: the **Distributed Train public API** (jobs, allocations, logs) and the **Monitoring service API** (per-job GPU metrics for the **Utlz** column).
 
 ### Distributed Train public API
 
@@ -112,7 +112,7 @@ Authorization: Bearer <service_auth token>
 
 **`project_id` resolution:** read from the allocation record returned by `GET /v2/allocations` (field `project_id` on the allocation matching `allocation_id` in `config.toml`). Can be overridden by setting `project_id` in `config.toml`.
 
-**Metric for the U column:** `mls_DCGM_FI_DEV_GPU_UTIL` (DCGM GPU compute utilization %, gauge). Other useful metrics from the same source: `mls_DCGM_FI_DEV_FB_USED` (VRAM), `mls_DCGM_FI_DEV_POWER_USAGE`.
+**Metric for the Utlz column:** `mls_DCGM_FI_DEV_GPU_UTIL` (DCGM GPU compute utilization %, gauge). Other useful metrics from the same source: `mls_DCGM_FI_DEV_FB_USED` (VRAM), `mls_DCGM_FI_DEV_POWER_USAGE`.
 
 **Starting status detection:** `mls_kube_pod_status_phase` with `phase="Running"` and latest value `1`. If the jobs API reports `Pending` but monitoring shows a live Running pod for that `product_instance_name`, MTOP displays **Starting** (container is up, API status lagging). Stale pod specs from failed/requeued jobs (k8s `Pending` only) are ignored.
 
@@ -143,7 +143,7 @@ Per-job fallback adds `product_instance_name="<job_name>"`. Key labels:
 - `match` must be a plain selector (no aggregation functions or range vectors)
 - Same service-account Bearer token works for this endpoint
 
-**How the U column is computed:**
+**How the Utlz column is computed:**
 - **Running jobs:** average GPU % over the last hour up to now
 - **Stopped / completed / failed jobs:** average over the last hour the job was alive — window `[max(created_dt, end − 1h), end]`, where `end` is `completed_dt` (fallback: `updated_dt` or `created_dt + duration`)
 - Values are averaged across all GPUs for the job within that window
