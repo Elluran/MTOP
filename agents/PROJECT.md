@@ -7,7 +7,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ## Features
 
 - **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**U** column), instance type, and duration.
-- **Status filtering** — Cycle through ALL, Running, Pending, Starting, Completed, Failed, Stopped, and Terminated with Tab / Shift+Tab. **Starting** is inferred for API `Pending` jobs that already have pods (via monitoring); true queue-wait jobs stay **Pending**.
+- **Status & queue filtering** — Press Tab to open a checkbox modal with two sections: **Statuses** (Running, Pending, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`). Any combination can be shown at once, filtering by status and queue together. Selections are persisted to `config.toml` (`statuses` and `hidden_queues`) and restored on startup; queues are stored as a hidden-set so newly-appearing queues show by default. **Starting** is inferred for API `Pending` jobs that already have pods (via monitoring); true queue-wait jobs stay **Pending**.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
 - **GPU usage bar** — Displays current vs. total GPU utilization for the configured allocation.
 - **Per-job actions** (Enter on a job):
@@ -25,7 +25,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ```
 mtop/
 ├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
-├── config.toml             # Region, allocation_id, optional project_id
+├── config.toml             # Region, allocation_id, optional project_id, persisted status/queue filter
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
@@ -42,6 +42,7 @@ mtop/
     └── ui/                 # Curses UI components
         ├── job_list.py     # Renders the scrollable job table
         ├── action_menu.py  # Per-job action menu and stop confirmation
+        ├── status_filter_menu.py  # Checkbox modal for selecting displayed statuses & queues
         ├── logs_screen.py  # Scrollable log viewer
         └── notifications.py
 ```
@@ -58,7 +59,7 @@ mtop/
 |-----|--------|
 | ↑ / ↓ | Navigate jobs |
 | Enter | Open action menu for selected job |
-| Tab / Shift+Tab | Cycle job status filter |
+| Tab | Open filter menu (checkbox multi-select for statuses & queues) |
 | `/` | Search / filter |
 | Esc / Ctrl+C | Quit |
 

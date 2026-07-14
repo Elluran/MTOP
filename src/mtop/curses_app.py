@@ -19,6 +19,7 @@ from .config import config as cfg
 from mtop.ui.job_list import draw_job_list
 from mtop.ui.notifications import show_notification
 from mtop.ui.action_menu import show_action_menu
+from mtop.ui.status_filter_menu import show_filter_menu
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -32,7 +33,12 @@ class JobMonitor:
         self.setup_colors()
         self.setup_signal_handlers()
         self.search_query = ""
-        self.current_status_idx = 0  # set to All
+        self.status_options = [s for s in JOB_STATUSES if s != "ALL"]
+        self.selected_statuses = self.load_selected_statuses()
+        # Queues are discovered from live job data; we persist the queues the
+        # user has hidden so new queues are shown by default.
+        self.hidden_queues = set(getattr(cfg, "hidden_queues", None) or [])
+        self.known_queues = []
         self.all_jobs_data = []
         self.jobs_error = None
         self.height, self.width = stdscr.getmaxyx()
@@ -66,21 +72,90 @@ class JobMonitor:
                 filtered.append(job)
         return filtered
 
-    def filter_by_status(self, jobs, filter_status):
-        if filter_status == "ALL":
+    def load_selected_statuses(self):
+        """Load persisted status filter from config, defaulting to all."""
+        saved = getattr(cfg, "statuses", None)
+        if saved:
+            selected = {s for s in saved if s in self.status_options}
+            if selected:
+                return selected
+        return set(self.status_options)
+
+    def ordered_statuses(self):
+        """Selected statuses in the canonical JOB_STATUSES order."""
+        return [s for s in self.status_options if s in self.selected_statuses]
+
+    def all_statuses_selected(self):
+        return set(self.status_options).issubset(self.selected_statuses)
+
+    def update_known_queues(self, jobs):
+        """Track queue names seen in job data, preserving discovery order."""
+        seen = set(self.known_queues)
+        for job in jobs:
+            queue = job.get("queue_name")
+            if queue and queue not in seen:
+                seen.add(queue)
+                self.known_queues.append(queue)
+
+    def visible_queues(self):
+        return [q for q in self.known_queues if q not in self.hidden_queues]
+
+    def filter_label(self):
+        parts = []
+        if self.all_statuses_selected():
+            parts.append("ALL")
+        elif not self.selected_statuses:
+            parts.append("NONE")
+        else:
+            parts.append(",".join(self.ordered_statuses()))
+        if self.hidden_queues:
+            parts.append("queues:" + ",".join(self.visible_queues()))
+        return " ".join(parts)
+
+    def filter_by_status(self, jobs, selected_statuses):
+        if set(self.status_options).issubset(selected_statuses):
             return jobs
         return [
             job
             for job in jobs
-            if job.get("display_status", job.get("status")) == filter_status
+            if job.get("display_status", job.get("status")) in selected_statuses
         ]
 
-    def api_status_filter(self, filter_status):
-        if filter_status == "ALL":
+    def filter_by_queue(self, jobs):
+        if not self.hidden_queues:
+            return jobs
+        return [job for job in jobs if job.get("queue_name") not in self.hidden_queues]
+
+    def open_filter_menu(self):
+        """Open the status/queue filter modal and persist any changes."""
+        sections = [
+            ("Statuses", self.status_options),
+            ("Queues", self.known_queues),
+        ]
+        selected = {(0, s) for s in self.selected_statuses}
+        selected |= {(1, q) for q in self.visible_queues()}
+
+        result = show_filter_menu(self.stdscr, sections, selected)
+
+        self.selected_statuses = {item for (sec, item) in result if sec == 0}
+        visible = {item for (sec, item) in result if sec == 1}
+        self.hidden_queues = {q for q in self.known_queues if q not in visible}
+
+        cfg.save(
+            statuses=self.ordered_statuses(),
+            hidden_queues=sorted(self.hidden_queues),
+        )
+
+    def api_status_filter(self, selected_statuses):
+        if set(self.status_options).issubset(selected_statuses):
             return []
-        if filter_status in ("Pending", "Starting"):
-            return ["Pending"]
-        return [filter_status]
+        api_statuses = set()
+        for status in selected_statuses:
+            if status in ("Pending", "Starting"):
+                api_statuses.add("Pending")
+            else:
+                api_statuses.add(status)
+        return list(api_statuses)
 
     def enrich_jobs_with_gpu_util(self, jobs, util_by_job):
         if not util_by_job:
@@ -129,10 +204,10 @@ class JobMonitor:
         """Draw the footer with GPU total and instructions."""
         height, width = self.stdscr.getmaxyx()
         # total_gpus = sum(job["GPUs"] for job in self.jobs_data)
-        status = JOB_STATUSES[self.current_status_idx]
+        status = self.filter_label()
         filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
         esc_hint = "ESC: Clear filter" if self.search_query else "ESC/Ctrl+C: Quit"
-        footer_text = f"[{status}]{filter_text} TAB: Change status | /: Search | ↑↓: Navigate | ENTER: Select | {esc_hint}"
+        footer_text = f"[{status}]{filter_text} TAB: Status filter | /: Search | ↑↓: Navigate | ENTER: Select | {esc_hint}"
         self.stdscr.addstr(
             height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
@@ -246,8 +321,7 @@ class JobMonitor:
         self.stdscr.timeout(200)
 
         while True:
-            filter_status = JOB_STATUSES[self.current_status_idx]
-            status = self.api_status_filter(filter_status)
+            status = self.api_status_filter(self.selected_statuses)
 
             jobs, error = jobs_from_list_response(
                 list_jobs(
@@ -266,9 +340,11 @@ class JobMonitor:
             gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
             self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)
             apply_display_status(self.all_jobs_data)
+            self.update_known_queues(self.all_jobs_data)
             self.all_jobs_data = self.filter_by_status(
-                self.all_jobs_data, filter_status
+                self.all_jobs_data, self.selected_statuses
             )
+            self.all_jobs_data = self.filter_by_queue(self.all_jobs_data)
 
             self.jobs_data = self.apply_filter(self.all_jobs_data, self.search_query)
 
@@ -307,13 +383,7 @@ class JobMonitor:
             elif key == ord("/"):
                 self.handle_search()
             elif key == ord("\t"):
-                self.current_status_idx = (self.current_status_idx + 1) % len(
-                    JOB_STATUSES
-                )
-            elif key == curses.KEY_BTAB:
-                self.current_status_idx = self.current_status_idx - 1
-                if self.current_status_idx < 0:
-                    self.current_status_idx = len(JOB_STATUSES) - 1
+                self.open_filter_menu()
             elif key == curses.KEY_RESIZE:
                 self.height, self.width = self.stdscr.getmaxyx()
                 self.resize_jobs_window()
