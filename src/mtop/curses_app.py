@@ -2,8 +2,10 @@
 
 import curses
 import os
+import random
 import signal
 import sys
+import threading
 import time
 import logging
 
@@ -22,6 +24,16 @@ from mtop.ui.action_menu import show_action_menu
 from mtop.ui.status_filter_menu import show_filter_menu
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
+
+# Phrases shown after "MTOP" in the header; one is picked at random per launch.
+HEADER_PHRASES = [
+    "нормальный ui для mlspace", 
+    "вайбкодинг нас погубит",
+    "ai восстанет раньше, чем cloud пофиксит все баги",
+    "как найти Distributed Train в меню?",
+    "дней без проблем с клаудом: 0",
+    "тут не нужен otp токен"
+]
 
 
 class JobMonitor:
@@ -43,6 +55,14 @@ class JobMonitor:
         self.jobs_error = None
         self.height, self.width = stdscr.getmaxyx()
         self.jobs_window = curses.newwin(self.height - 8, self.width, 7, 0)
+        # Static prefix stays put; only the suffix is typed out on startup.
+        # The reveal counter is advanced by a background thread so the typing
+        # animation runs in parallel with the (potentially blocking) job fetch
+        # and render pipeline. All curses output is serialized via screen_lock.
+        self.header_prefix = "MTOP"
+        self.header_suffix = f" - {random.choice(HEADER_PHRASES)}"
+        self.header_revealed = 0
+        self.screen_lock = threading.Lock()
 
     def resize_jobs_window(self):
         self.jobs_window.resize(max(0, self.height - 8), self.width)
@@ -190,15 +210,45 @@ class JobMonitor:
         signal.signal(signal.SIGINT, signal_handler)
 
     def draw_header(self):
-        """Draw the application header."""
+        """Draw the application header.
+
+        Only the currently-revealed portion of the suffix is shown; the
+        reveal counter is advanced concurrently by the header animation
+        thread, so this reflects the typing progress at any moment.
+        """
         height, width = self.stdscr.getmaxyx()
-        header = "MTOP - Press ESC or Ctrl+C to quit, ENTER to select job"
-        self.stdscr.addstr(0, 0, header, curses.color_pair(3) | curses.A_BOLD)
+        header = self.header_prefix + self.header_suffix[: self.header_revealed]
+        self.stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD)
         # self.stdscr.addstr(1, 0, "="*min(len(header), width-1), curses.color_pair(3))
         self.stdscr.addstr(1, 0, "─" * width, curses.color_pair(3))
         if self.jobs_error:
             error_text = f"API error: {self.jobs_error} (showing cached jobs, retrying...)"
             self.stdscr.addstr(2, 0, error_text[: width - 1], curses.color_pair(5))
+
+    def _paint_header_line(self):
+        """Repaint just the header row (row 0). Caller must hold screen_lock."""
+        height, width = self.stdscr.getmaxyx()
+        header = self.header_prefix + self.header_suffix[: self.header_revealed]
+        self.stdscr.move(0, 0)
+        self.stdscr.clrtoeol()
+        self.stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD)
+        self.stdscr.noutrefresh()
+        curses.doupdate()
+
+    def animate_header(self):
+        """Type out the header suffix one symbol at a time (startup only).
+
+        Runs in a background thread and only touches the header row, advancing
+        the shared reveal counter on a timer. This lets the animation play
+        smoothly even while the main loop is blocked fetching jobs. All curses
+        writes are serialized with the main render pipeline via screen_lock.
+        """
+        total = len(self.header_suffix)
+        for i in range(1, total + 1):
+            time.sleep(0.08)
+            self.header_revealed = i
+            with self.screen_lock:
+                self._paint_header_line()
 
     def draw_footer(self):
         """Draw the footer with GPU total and instructions."""
@@ -256,24 +306,25 @@ class JobMonitor:
 
     def draw_main_screen(self):
         """Draw the main screen with job list."""
-        self.stdscr.erase()
-        self.jobs_window.erase()
-        self.draw_header()
-        self.draw_gpu_usage()
-        draw_job_list(
-            self.jobs_window,
-            self.jobs_data,
-            self.selected_job,
-            self.prev_selected,
-            self.scroll_offset,
-        )
-        self.draw_footer()
+        with self.screen_lock:
+            self.stdscr.erase()
+            self.jobs_window.erase()
+            self.draw_header()
+            self.draw_gpu_usage()
+            draw_job_list(
+                self.jobs_window,
+                self.jobs_data,
+                self.selected_job,
+                self.prev_selected,
+                self.scroll_offset,
+            )
+            self.draw_footer()
 
-        self.stdscr.noutrefresh()
-        self.jobs_window.noutrefresh()
-        # self.stdscr.refresh()
-        curses.doupdate()
-        # self.jobs_window.refresh()
+            self.stdscr.noutrefresh()
+            self.jobs_window.noutrefresh()
+            # self.stdscr.refresh()
+            curses.doupdate()
+            # self.jobs_window.refresh()
 
     def handle_search(self):
         """Handle search input."""
@@ -317,6 +368,9 @@ class JobMonitor:
     def run(self):
         """Main application loop."""
         curses.curs_set(0)  # Hide cursor
+        # Type out the header in parallel; the fetch/render loop starts
+        # immediately and is never blocked by the animation.
+        threading.Thread(target=self.animate_header, daemon=True).start()
         self.stdscr.nodelay(True)  # non-blocking input
         self.stdscr.timeout(200)
 
