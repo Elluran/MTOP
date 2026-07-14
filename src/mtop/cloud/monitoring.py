@@ -19,6 +19,7 @@ POD_PHASE_METRIC = "mls_kube_pod_status_phase"
 HISTORY_WINDOW_SECONDS = 3600
 MAX_EXPORT_RANGE_MS = 24 * 3600 * 1000
 REFRESH_INTERVAL_SECONDS = 60
+POD_REFRESH_INTERVAL_SECONDS = 20
 POD_LOOKBACK_SECONDS = 300
 FALLBACK_WORKERS = 10
 
@@ -30,6 +31,7 @@ _pod_cache: set[str] = set()
 _running_updated_at = 0.0
 _pod_updated_at = 0.0
 _updating = False
+_pod_updating = False
 _lock = threading.Lock()
 
 
@@ -365,13 +367,9 @@ def _refresh_gpu_utilization(jobs: list) -> None:
             for job in jobs
             if job.get("status") not in ("Running", "Pending")
         ]
-        has_pending = any(job.get("status") == "Pending" for job in jobs)
 
         running_util = _fetch_running_util(running_jobs)
         _merge_util_updates(running_util, historical=False)
-
-        if has_pending:
-            _merge_pod_updates(_fetch_pending_starting())
 
         _fetch_historical_util(historical_jobs)
     finally:
@@ -379,29 +377,44 @@ def _refresh_gpu_utilization(jobs: list) -> None:
             _updating = False
 
 
+def _refresh_pods() -> None:
+    """Poll pod phases for Starting detection, independent of the util refresh."""
+    global _pod_updating
+    try:
+        _merge_pod_updates(_fetch_pending_starting())
+    finally:
+        with _lock:
+            _pod_updating = False
+
+
 def _schedule_refresh(jobs: list) -> None:
-    global _updating
+    global _updating, _pod_updating
     with _lock:
         now = time.time()
         needs_running_refresh = now - _running_updated_at >= REFRESH_INTERVAL_SECONDS
-        needs_pod_refresh = (
-            any(job.get("status") == "Pending" for job in jobs)
-            and now - _pod_updated_at >= REFRESH_INTERVAL_SECONDS
-        )
         needs_historical = any(
             job.get("status") not in ("Running", "Pending")
             and job.get("job_name") not in _historical_attempted
             for job in jobs
         )
-        if _updating or (
-            not needs_running_refresh and not needs_pod_refresh and not needs_historical
-        ):
-            return
-        _updating = True
+        needs_pod_refresh = (
+            any(job.get("status") == "Pending" for job in jobs)
+            and now - _pod_updated_at >= POD_REFRESH_INTERVAL_SECONDS
+        )
 
-    threading.Thread(
-        target=_refresh_gpu_utilization, args=(jobs,), daemon=True
-    ).start()
+        start_util = not _updating and (needs_running_refresh or needs_historical)
+        start_pod = not _pod_updating and needs_pod_refresh
+        if start_util:
+            _updating = True
+        if start_pod:
+            _pod_updating = True
+
+    if start_util:
+        threading.Thread(
+            target=_refresh_gpu_utilization, args=(jobs,), daemon=True
+        ).start()
+    if start_pod:
+        threading.Thread(target=_refresh_pods, daemon=True).start()
 
 
 def get_job_gpu_utilization(jobs: list) -> dict[str, float]:
