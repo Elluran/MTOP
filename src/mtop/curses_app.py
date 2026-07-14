@@ -24,8 +24,25 @@ from mtop.ui.job_list import draw_job_list
 from mtop.ui.notifications import show_notification
 from mtop.ui.action_menu import show_action_menu
 from mtop.ui.status_filter_menu import show_filter_menu
+from mtop.ui.workspace_menu import show_workspace_menu
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
+
+# Selectable workspaces (API ``region``) offered on first launch when none is
+# configured yet; the choice is persisted to config.toml as ``region``.
+WORKSPACES = ["DGX2-MT", "A100-MT", "SR003", "SR004", "SR005", "SR006", "SR008"]
+
+
+def setup_colors():
+    """Initialize the shared color pairs used across the UI."""
+    curses.start_color()
+    curses.init_pair(1, curses.COLOR_WHITE, curses.COLOR_BLUE)  # Selected row
+    curses.init_pair(2, curses.COLOR_WHITE, curses.COLOR_BLACK)  # Normal text
+    curses.init_pair(3, curses.COLOR_YELLOW, curses.COLOR_BLACK)  # Headers
+    curses.init_pair(4, curses.COLOR_GREEN, curses.COLOR_BLACK)  # Status
+    curses.init_pair(5, curses.COLOR_RED, curses.COLOR_BLACK)  # Error/Warning
+    curses.init_pair(6, curses.COLOR_CYAN, curses.COLOR_BLACK)  # Info
+    curses.init_pair(7, curses.COLOR_BLUE, curses.COLOR_BLACK)  # Running
 
 # Phrases shown after "MTOP" in the header; one is picked at random per launch.
 HEADER_PHRASES = [
@@ -44,7 +61,7 @@ class JobMonitor:
         self.selected_job = 0
         self.prev_selected = -1
         self.scroll_offset = 0
-        self.setup_colors()
+        setup_colors()
         self.setup_signal_handlers()
         self.search_query = ""
         self.status_options = [s for s in JOB_STATUSES if s != "ALL"]
@@ -240,17 +257,6 @@ class JobMonitor:
                 and job.get("status") == "Running"
                 and job_name not in util_by_job
             )
-
-    def setup_colors(self):
-        """Initialize color pairs for the interface."""
-        curses.start_color()
-        curses.init_pair(1, curses.COLOR_WHITE, curses.COLOR_BLUE)  # Selected row
-        curses.init_pair(2, curses.COLOR_WHITE, curses.COLOR_BLACK)  # Normal text
-        curses.init_pair(3, curses.COLOR_YELLOW, curses.COLOR_BLACK)  # Headers
-        curses.init_pair(4, curses.COLOR_GREEN, curses.COLOR_BLACK)  # Status
-        curses.init_pair(5, curses.COLOR_RED, curses.COLOR_BLACK)  # Error/Warning
-        curses.init_pair(6, curses.COLOR_CYAN, curses.COLOR_BLACK)  # Info
-        curses.init_pair(7, curses.COLOR_BLUE, curses.COLOR_BLACK)  # Running
 
     def setup_signal_handlers(self):
         """Setup signal handlers for Ctrl+C."""
@@ -507,6 +513,15 @@ class JobMonitor:
 
 def main(stdscr):
     """Main function to run the job monitor."""
+    # Prompt for a workspace on first launch if none is configured yet, and
+    # persist the choice so subsequent launches skip the prompt.
+    if not cfg.region:
+        setup_colors()
+        chosen = show_workspace_menu(stdscr, WORKSPACES)
+        if not chosen:
+            return
+        cfg.save(region=chosen)
+
     app = JobMonitor(stdscr)
     app.run()
 
