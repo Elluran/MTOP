@@ -511,16 +511,46 @@ class JobMonitor:
                 self.draw_main_screen()
 
 
-def main(stdscr):
-    """Main function to run the job monitor."""
-    # Prompt for a workspace on first launch if none is configured yet, and
-    # persist the choice so subsequent launches skip the prompt.
+def _prompt_startup_selection(stdscr):
+    """Prompt for workspace and allocation when not yet configured.
+
+    Returns True if startup can continue, False if the user aborted a prompt.
+    """
     if not cfg.region:
-        setup_colors()
         chosen = show_workspace_menu(stdscr, WORKSPACES)
         if not chosen:
-            return
+            return False
         cfg.save(region=chosen)
+
+    if not cfg.allocation_id:
+        allocs = allocations.allocations_for_workspace()
+        alloc_names = sorted(a.get("name") for a in allocs if a.get("name"))
+        if not alloc_names:
+            show_notification(
+                stdscr,
+                "No allocations available for this workspace.",
+            )
+            return False
+        chosen_name = show_workspace_menu(
+            stdscr, alloc_names, title="Select an allocation"
+        )
+        if not chosen_name:
+            return False
+        chosen = next(a for a in allocs if a.get("name") == chosen_name)
+        saved = {"allocation_id": chosen["id"]}
+        if chosen.get("region_key"):
+            saved["region"] = chosen["region_key"]
+        cfg.save(**saved)
+
+    return True
+
+
+def main(stdscr):
+    """Main function to run the job monitor."""
+    if not cfg.region or not cfg.allocation_id:
+        setup_colors()
+    if not _prompt_startup_selection(stdscr):
+        return
 
     app = JobMonitor(stdscr)
     app.run()
