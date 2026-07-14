@@ -2,7 +2,7 @@ import requests
 
 from .auth import get_token
 from mtop.config import config as cfg
-from mtop.utils import cached_background_thread, cooldown
+from mtop.utils import cached_background_thread, cooldown, reset_cached
 
 
 def get_allocations(access_token: str, api_key: str, workspace_id: str):
@@ -46,6 +46,63 @@ def get_allocations(access_token: str, api_key: str, workspace_id: str):
             }
     except requests.exceptions.RequestException as e:
         return {"error_code": -1, "error_message": str(e), "status_code": None}
+
+
+@cooldown(interval=300, skip_waiting_if_none=True)
+@cached_background_thread()
+def list_allocations():
+    """Return the workspace's allocations (cached, refreshed in background).
+
+    Returns a list of allocation dicts (each with ``id``, ``name``,
+    ``project_id``, ...) on success, or ``None`` before the first fetch lands
+    or on error.
+    """
+    access_token = get_token()
+    result = get_allocations(access_token, cfg.workspace_api_key, cfg.workspace_id)
+    if isinstance(result, list):
+        return result
+    return None
+
+
+def fetch_allocations_blocking():
+    """Return the allocation list, fetching synchronously if not yet cached.
+
+    Used when a fresh list is needed right away (e.g. opening the filter menu)
+    before the background cache has warmed up.
+    """
+    allocs = list_allocations()
+    if allocs is not None:
+        return allocs
+    access_token = get_token()
+    result = get_allocations(access_token, cfg.workspace_api_key, cfg.workspace_id)
+    return result if isinstance(result, list) else []
+
+
+def allocations_for_workspace(allocs=None):
+    """Return only the allocations the current workspace can access.
+
+    An allocation lists the workspaces it's shared with under
+    ``workspace_access`` (each ``{"id", "name"}``); keep those whose access
+    set includes ``cfg.workspace_id``. If ``allocs`` is omitted, the cached
+    list is fetched synchronously.
+    """
+    if allocs is None:
+        allocs = fetch_allocations_blocking()
+    result = []
+    for alloc in allocs:
+        ws_ids = {ws.get("id") for ws in (alloc.get("workspace_access") or [])}
+        if cfg.workspace_id in ws_ids:
+            result.append(alloc)
+    return result
+
+
+def reset_allocation_status_cache():
+    """Drop the cached allocation resource status so it refetches immediately.
+
+    Call after changing ``allocation_id`` so the GPU usage bar reflects the
+    newly selected allocation without waiting for the normal cooldown.
+    """
+    reset_cached(get_allocation_status)
 
 
 @cooldown(interval=20, skip_waiting_if_none=True)

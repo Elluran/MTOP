@@ -59,6 +59,17 @@ def _get_project_id() -> str | None:
     return None
 
 
+def reset_project_id_cache() -> None:
+    """Forget the resolved monitoring project_id.
+
+    The project_id is derived from the configured allocation, so it must be
+    re-resolved whenever ``allocation_id`` changes.
+    """
+    global _project_id_cache
+    with _lock:
+        _project_id_cache = None
+
+
 def _build_match_filter(
     metric: str = GPU_UTIL_METRIC,
     extra_labels: dict[str, str] | None = None,

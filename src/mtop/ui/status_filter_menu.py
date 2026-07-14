@@ -1,7 +1,7 @@
 import curses
 
 
-def show_filter_menu(stdscr, sections, selected):
+def show_filter_menu(stdscr, sections, selected, radio_sections=None):
     """Show a modal checkbox menu grouped into labelled sections.
 
     Args:
@@ -10,17 +10,22 @@ def show_filter_menu(stdscr, sections, selected):
             ``items`` is an ordered list of item values (strings).
         selected (set): Set of ``(section_index, item)`` tuples that are
             currently checked.
+        radio_sections (set, optional): Section indices that behave as
+            single-select (radio) groups. In such a section exactly one item
+            is selected at a time: choosing an item deselects the others, and
+            the "toggle all" shortcut ignores it.
 
     Controls:
         ↑/↓    Move between items
-        Enter  Toggle the highlighted item on/off
-        a      Toggle all on / all off
+        Enter  Toggle the highlighted item (single-select in radio sections)
+        a      Toggle all on / all off (checkbox sections only)
         Esc    Close the menu (keeps the current selection)
 
     Returns:
         set: The updated set of ``(section_index, item)`` tuples.
     """
     selected = set(selected)
+    radio_sections = set(radio_sections or ())
 
     # Build the ordered list of rows to draw. Rows are one of:
     #   ("header", title) | ("empty",) | ("item", section_index, item)
@@ -38,11 +43,17 @@ def show_filter_menu(stdscr, sections, selected):
             item_rows.append(len(rows) - 1)
 
     all_keys = {(si, item) for si, (_, items) in enumerate(sections) for item in items}
+    # Keys eligible for the "toggle all" shortcut (radio sections excluded).
+    toggle_keys = {(si, item) for (si, item) in all_keys if si not in radio_sections}
 
     def label_for(row):
         if row[0] == "item":
             _, section_index, item = row
-            checked = "x" if (section_index, item) in selected else " "
+            is_selected = (section_index, item) in selected
+            if section_index in radio_sections:
+                mark = "(*)" if is_selected else "( )"
+                return "  {} {}".format(mark, item)
+            checked = "x" if is_selected else " "
             return "  [{}] {}".format(checked, item)
         if row[0] == "header":
             return row[1]
@@ -68,7 +79,7 @@ def show_filter_menu(stdscr, sections, selected):
     cursor = 0  # index into item_rows
 
     def all_selected():
-        return all_keys and all_keys.issubset(selected)
+        return toggle_keys and toggle_keys.issubset(selected)
 
     while True:
         menu_win.addstr(1, 2, "Filter", curses.color_pair(3) | curses.A_BOLD)
@@ -99,15 +110,19 @@ def show_filter_menu(stdscr, sections, selected):
         elif key in (ord("\n"), curses.KEY_ENTER) and item_rows:
             _, section_index, item = rows[item_rows[cursor]]
             key_tuple = (section_index, item)
-            if key_tuple in selected:
+            if section_index in radio_sections:
+                # Single-select: replace whatever was chosen in this section.
+                selected = {k for k in selected if k[0] != section_index}
+                selected.add(key_tuple)
+            elif key_tuple in selected:
                 selected.discard(key_tuple)
             else:
                 selected.add(key_tuple)
         elif key in (ord("a"), ord("A")):
             if all_selected():
-                selected = set()
+                selected -= toggle_keys
             else:
-                selected = set(all_keys)
+                selected |= toggle_keys
         elif key == 27:  # ESC
             menu_win.clear()
             del menu_win

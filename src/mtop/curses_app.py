@@ -15,9 +15,11 @@ from mtop.cloud.monitoring import (
     apply_display_status,
     get_job_gpu_utilization,
     is_gpu_util_loading,
+    reset_project_id_cache,
 )
 
 from .config import config as cfg
+from mtop.utils import reset_cached
 from mtop.ui.job_list import draw_job_list
 from mtop.ui.notifications import show_notification
 from mtop.ui.action_menu import show_action_menu
@@ -51,6 +53,9 @@ class JobMonitor:
         # user has hidden so new queues are shown by default.
         self.hidden_queues = set(getattr(cfg, "hidden_queues", None) or [])
         self.known_queues = []
+        # Resolved lazily from the allocations API (see current_allocation_name);
+        # shown on the GPU usage bar and selectable in the filter menu.
+        self.allocation_name = None
         self.all_jobs_data = []
         self.jobs_error = None
         self.height, self.width = stdscr.getmaxyx()
@@ -146,25 +151,71 @@ class JobMonitor:
             return jobs
         return [job for job in jobs if job.get("queue_name") not in self.hidden_queues]
 
+    def current_allocation_name(self, block=False):
+        """Name of the configured allocation, or None if not yet resolved.
+
+        With ``block=True`` the allocations list is fetched synchronously so a
+        name is returned even before the background cache has warmed up.
+        """
+        allocs = (
+            allocations.fetch_allocations_blocking()
+            if block
+            else (allocations.list_allocations() or [])
+        )
+        for alloc in allocs:
+            if alloc.get("id") == cfg.allocation_id:
+                return alloc.get("name")
+        return None
+
     def open_filter_menu(self):
-        """Open the status/queue filter modal and persist any changes."""
+        """Open the status/queue/allocation filter modal and persist changes."""
+        allocs = allocations.allocations_for_workspace()
+        alloc_by_name = {a.get("name"): a for a in allocs if a.get("name")}
+        alloc_names = list(alloc_by_name.keys())
+        current_alloc = next(
+            (a.get("name") for a in allocs if a.get("id") == cfg.allocation_id), None
+        )
+
         sections = [
             ("Statuses", self.status_options),
             ("Queues", self.known_queues),
+            ("Allocation", alloc_names),
         ]
         selected = {(0, s) for s in self.selected_statuses}
         selected |= {(1, q) for q in self.visible_queues()}
+        if current_alloc:
+            selected.add((2, current_alloc))
 
-        result = show_filter_menu(self.stdscr, sections, selected)
+        result = show_filter_menu(self.stdscr, sections, selected, radio_sections={2})
 
         self.selected_statuses = {item for (sec, item) in result if sec == 0}
         visible = {item for (sec, item) in result if sec == 1}
         self.hidden_queues = {q for q in self.known_queues if q not in visible}
 
-        cfg.save(
-            statuses=self.ordered_statuses(),
-            hidden_queues=sorted(self.hidden_queues),
-        )
+        saved = {
+            "statuses": self.ordered_statuses(),
+            "hidden_queues": sorted(self.hidden_queues),
+        }
+
+        chosen_alloc = next((item for (sec, item) in result if sec == 2), None)
+        chosen = alloc_by_name.get(chosen_alloc)
+        if chosen and chosen.get("id") != cfg.allocation_id:
+            saved["allocation_id"] = chosen["id"]
+            # Jobs are scoped by region + allocation name, so follow the
+            # allocation's region too (allocations may live in SR006/SR008/...).
+            if chosen.get("region_key"):
+                saved["region"] = chosen["region_key"]
+            self.allocation_name = chosen_alloc
+            # The job list, GPU usage bar and monitoring project all key off
+            # the allocation, so drop their caches to refetch for the new one.
+            reset_cached(list_jobs)
+            allocations.reset_allocation_status_cache()
+            reset_project_id_cache()
+            self.all_jobs_data = []
+            self.gpu_total = 0
+            self.gpu_used = 0
+
+        cfg.save(**saved)
 
     def api_status_filter(self, selected_statuses):
         if set(self.status_options).issubset(selected_statuses):
@@ -257,14 +308,14 @@ class JobMonitor:
         status = self.filter_label()
         filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
         esc_hint = "ESC: Clear filter" if self.search_query else "ESC/Ctrl+C: Quit"
-        footer_text = f"[{status}]{filter_text} TAB: Status filter | /: Search | ↑↓: Navigate | ENTER: Select | {esc_hint}"
+        footer_text = f"[{status}]{filter_text} TAB: Filters | /: Search | ↑↓: Navigate | ENTER: Select | {esc_hint}"
         self.stdscr.addstr(
             height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
 
     def draw_gpu_usage(self):
         """Draw a horizontal GPU usage bar."""
-        allocation_name = "alloc-sberdevices-symformer-h100-sr008"
+        allocation_name = self.allocation_name or "allocation"
         height, width = self.stdscr.getmaxyx()
         bar_width = min(width - 4, 80)  # Max visual width, with padding
         bar_y = 4  # Draw near the top
@@ -374,6 +425,10 @@ class JobMonitor:
         self.stdscr.nodelay(True)  # non-blocking input
         self.stdscr.timeout(200)
 
+        # Resolve the current allocation up front so the very first job fetch
+        # is scoped to it rather than the whole region.
+        self.allocation_name = self.current_allocation_name(block=True)
+
         while True:
             status = self.api_status_filter(self.selected_statuses)
 
@@ -381,6 +436,7 @@ class JobMonitor:
                 api_key=cfg.workspace_api_key,
                 workspace_id=cfg.workspace_id,
                 region=cfg.region,
+                allocation_name=self.allocation_name,
                 status=status,
             )
             # The fetch runs in a background thread; None means the first
@@ -407,6 +463,9 @@ class JobMonitor:
             # Adjust selected_job if out of bounds
             if self.selected_job >= len(self.jobs_data):
                 self.selected_job = max(0, len(self.jobs_data) - 1)
+
+            if self.allocation_name is None:
+                self.allocation_name = self.current_allocation_name(block=True)
 
             alloc_status = allocations.get_allocation_status()
             if alloc_status:

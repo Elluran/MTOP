@@ -25,9 +25,25 @@ def cooldown(interval=5, skip_waiting_if_none=False):
 
             return cached_value
 
+        wrapper.reset_cache = cache.clear
         return wrapper
 
     return decorator
+
+
+def reset_cached(func):
+    """Clear caches on a (possibly multiply-decorated) function.
+
+    Walks the ``__wrapped__`` chain left by ``functools.wraps`` and invokes
+    any ``reset_cache`` hook attached by the caching decorators, so a function
+    wrapped by both :func:`cooldown` and :func:`cached_background_thread` is
+    fully reset.
+    """
+    while func is not None:
+        reset = getattr(func, "reset_cache", None)
+        if callable(reset):
+            reset()
+        func = getattr(func, "__wrapped__", None)
 
 
 def cached_background_thread(blocking_first=False):
@@ -71,6 +87,12 @@ def cached_background_thread(blocking_first=False):
             with lock:
                 return cache["value"]
 
+        def reset():
+            with lock:
+                cache["value"] = None
+                cache["updating"] = False
+
+        wrapper.reset_cache = reset
         return wrapper
 
     return decorator

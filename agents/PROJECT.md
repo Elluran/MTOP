@@ -7,9 +7,10 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ## Features
 
 - **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**U** column), instance type, and duration.
-- **Status & queue filtering** — Press Tab to open a checkbox modal with two sections: **Statuses** (Running, Pending, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`). Any combination can be shown at once, filtering by status and queue together. Selections are persisted to `config.toml` (`statuses` and `hidden_queues`) and restored on startup; queues are stored as a hidden-set so newly-appearing queues show by default. **Starting** is inferred for API `Pending` jobs that already have pods (via monitoring); true queue-wait jobs stay **Pending**.
+- **Status, queue & allocation filtering** — Press Tab to open a modal with three sections: **Statuses** (Running, Pending, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`), both multi-select checkboxes, plus **Allocation**, a single-select (radio) list of the allocations the current workspace can access (from `workspace_access` on `/v2/allocations`). Any combination of statuses and queues can be shown at once; exactly one allocation is selected at a time. Status/queue selections are persisted to `config.toml` (`statuses` and `hidden_queues`) and restored on startup; queues are stored as a hidden-set so newly-appearing queues show by default. **Starting** is inferred for API `Pending` jobs that already have pods (via monitoring); true queue-wait jobs stay **Pending**.
+- **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
-- **GPU usage bar** — Displays current vs. total GPU utilization for the configured allocation.
+- **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation.
 - **Per-job actions** (Enter on a job):
   - View logs via the API
   - View logs from NFS (`~/.mlspace-logs/`)
@@ -42,7 +43,7 @@ mtop/
     └── ui/                 # Curses UI components
         ├── job_list.py     # Renders the scrollable job table
         ├── action_menu.py  # Per-job action menu and stop confirmation
-        ├── status_filter_menu.py  # Checkbox modal for selecting displayed statuses & queues
+        ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio)
         ├── logs_screen.py  # Scrollable log viewer
         └── notifications.py
 ```
@@ -59,7 +60,7 @@ mtop/
 |-----|--------|
 | ↑ / ↓ | Navigate jobs |
 | Enter | Open action menu for selected job |
-| Tab | Open filter menu (checkbox multi-select for statuses & queues) |
+| Tab | Open filter menu (statuses & queues multi-select; allocation single-select) |
 | `/` | Search / filter |
 | Esc / Ctrl+C | Quit |
 
