@@ -1,0 +1,232 @@
+"""Scrollable free-nodes report screen (opened with "Q").
+
+Shows the same overview as ``allocation_monitoring/free_nodes_report.py`` for
+the configured queue: allocation, queue, node count, GPUs available (with
+shared eviction) and, per node grouped by occupancy, the tasks running on it.
+
+The node data is fetched exactly once, when the screen is opened.
+"""
+from __future__ import annotations
+
+import curses
+from collections import defaultdict
+
+import requests
+
+from mtop.cloud import nodes
+
+
+def _kind(pod: dict) -> str:
+    return " (Jupyter Server)" if pod.get("is_notebook") else ""
+
+
+def _build_report_lines(data: dict) -> list[tuple[str, int]]:
+    """Turn a collect() result into (text, color_pair) lines for rendering."""
+    gpn = data["gpu_per_node"]
+    rows = data["rows"]
+
+    by_used: dict[int, list] = defaultdict(list)
+    for row in rows:
+        by_used[row["own_used"]].append(row)
+
+    full_free = by_used.get(0, [])
+    free_gpu_total = sum(row["free_after_evict"] for row in rows)
+    own_busy_gpu = sum(row["own_used"] for row in rows)
+
+    # Width of the user column across every pod shown, so task names line up.
+    displayed_pods = []
+    for row in rows:
+        displayed_pods.extend(row["own_pods"])
+        displayed_pods.extend(p for p in row["shared_pods"] if not p.get("foreign"))
+    user_w = max((len(_pod_user(p)) for p in displayed_pods), default=0)
+    # Tighten the gap between the user and the task name.
+    user_w = max(0, user_w - 6)
+
+    head = curses.color_pair(3)
+    info = curses.color_pair(6)
+    normal = curses.color_pair(2)
+    dim = curses.color_pair(2) | curses.A_DIM
+    green = curses.color_pair(4)
+
+    lines: list[tuple[str, int]] = []
+    lines.append((f"Allocation: {data['allocation']}", head))
+    lines.append((f"Queue: {data['queue']}", head))
+    lines.append(
+        (
+            f"Nodes in queue: {data['node_count']}  "
+            f"({data['node_count'] * gpn} GPU total)",
+            head,
+        )
+    )
+    lines.append(("", normal))
+    lines.append(
+        (
+            f"► GPUs available total (with shared eviction): {free_gpu_total} GPU",
+            info,
+        )
+    )
+    lines.append((f"► Currently in use by queue {data['queue']}: {own_busy_gpu} GPU", info))
+    lines.append(("", normal))
+
+    lines.append(
+        (
+            f"[0/{gpn}] {gpn} GPU free — {len(full_free)} node(s):",
+            head,
+        )
+    )
+    for row in full_free:
+        lines.append((f"   {row['node']}", green))
+    lines.append(("", normal))
+
+    for used in range(1, gpn):
+        group = by_used.get(used, [])
+        if not group:
+            continue
+        free = gpn - used
+        lines.append(
+            (
+                f"[{used}/{gpn}] {free} GPU free — {len(group)} node(s):",
+                head,
+            )
+        )
+        for row in group:
+            lines.append((f"   {row['node']}", normal))
+            for pod in row["own_pods"]:
+                lines.append((_fmt_pod(pod, user_w), dim))
+            # Only our own shared pods; foreign ones get evicted anyway.
+            for pod in row["shared_pods"]:
+                if not pod.get("foreign"):
+                    lines.append((_fmt_pod(pod, user_w), dim))
+        lines.append(("", normal))
+
+    return lines
+
+
+def _pod_user(pod: dict) -> str:
+    return str(pod.get("user") or "—")
+
+
+def _fmt_pod(pod: dict, user_w: int = 0) -> str:
+    return (
+        f"      {pod['gpu']} GPU  {_pod_user(pod).ljust(user_w)}  "
+        f"{pod.get('task')}{_kind(pod)}"
+    )
+
+
+def _fetch_report_lines(queue_name, shared_queue_name, allocation_name):
+    """Fetch node data once and return (lines, ok)."""
+    err = curses.color_pair(5)
+    try:
+        data = nodes.collect_free_nodes_report(
+            queue_name,
+            shared_queue_name=shared_queue_name,
+            allocation_name=allocation_name,
+        )
+    except requests.HTTPError as exc:
+        code = exc.response.status_code if exc.response is not None else None
+        if code == 429:
+            return (
+                [
+                    ("Rate limit hit on /allocations/{id}/nodes.", err),
+                    ("", curses.color_pair(2)),
+                    (
+                        "This endpoint has a workspace-wide daily quota "
+                        "(10000/day).",
+                        curses.color_pair(2),
+                    ),
+                    (
+                        "Try again later, or reduce other pollers hitting "
+                        "/nodes.",
+                        curses.color_pair(2),
+                    ),
+                ],
+                False,
+            )
+        return ([(f"Failed to load node report: HTTP {code}", err)], False)
+    except requests.exceptions.RequestException as exc:
+        return ([(f"Failed to load node report: {exc}", err)], False)
+
+    return (_build_report_lines(data), True)
+
+
+def show_free_nodes_screen(
+    stdscr,
+    queue_name: str,
+    shared_queue_name: str = "shared",
+    allocation_name: str | None = None,
+):
+    """Show the scrollable free-nodes report for ``queue_name``."""
+    height, width = stdscr.getmaxyx()
+
+    if not queue_name:
+        report_lines = [
+            (
+                "No queue configured. Set 'queue_name' in config.toml.",
+                curses.color_pair(5),
+            )
+        ]
+    else:
+        stdscr.erase()
+        loading = f"Loading node report for queue '{queue_name}'..."
+        stdscr.addstr(0, 0, loading[: width - 1], curses.color_pair(3) | curses.A_BOLD)
+        stdscr.refresh()
+        report_lines, _ = _fetch_report_lines(
+            queue_name, shared_queue_name, allocation_name
+        )
+
+    stdscr.keypad(True)
+    scroll_pos = 0
+
+    while True:
+        stdscr.erase()
+        height, width = stdscr.getmaxyx()
+        visible_lines = height - 3
+        max_scroll = max(0, len(report_lines) - visible_lines)
+        scroll_pos = min(scroll_pos, max_scroll)
+
+        header = (
+            "Free Nodes Report - ↑↓ scroll, PgUp/PgDn page, "
+            "Home/End top/bottom, ESC/Q close"
+        )
+        stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD)
+        stdscr.addstr(1, 0, "─" * (width - 1), curses.color_pair(3))
+
+        for i in range(visible_lines):
+            line_idx = scroll_pos + i
+            if line_idx >= len(report_lines):
+                break
+            text, attr = report_lines[line_idx]
+            if 2 + i < height - 1:
+                try:
+                    stdscr.addstr(2 + i, 1, text[: width - 2], attr)
+                except curses.error:
+                    pass
+
+        footer = (
+            f"Line {scroll_pos + 1}-"
+            f"{min(scroll_pos + visible_lines, len(report_lines))} "
+            f"of {len(report_lines)}"
+        )
+        try:
+            stdscr.addstr(height - 1, 1, footer[: width - 2], curses.color_pair(6))
+        except curses.error:
+            pass
+
+        key = stdscr.getch()
+
+        if key in (27, ord("q"), ord("Q")):
+            break
+        elif key == curses.KEY_UP and scroll_pos > 0:
+            scroll_pos -= 1
+        elif key == curses.KEY_DOWN and scroll_pos < max_scroll:
+            scroll_pos += 1
+        elif key == curses.KEY_PPAGE:
+            scroll_pos = max(0, scroll_pos - visible_lines)
+        elif key == curses.KEY_NPAGE:
+            scroll_pos = min(max_scroll, scroll_pos + visible_lines)
+        elif key == curses.KEY_HOME:
+            scroll_pos = 0
+        elif key == curses.KEY_END:
+            scroll_pos = max_scroll
+
+    stdscr.erase()

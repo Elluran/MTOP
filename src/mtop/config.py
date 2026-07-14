@@ -23,6 +23,17 @@ class Config:
     project_id = cfg.get("project_id")
     statuses = cfg.get("statuses")
     hidden_queues = cfg.get("hidden_queues")
+    # Queue we "own" in the allocation: its node occupancy is shown on the GPU
+    # usage bar and in the free-nodes report ("Q" screen).
+    queue_name = cfg.get("queue_name")
+    # Queue whose jobs are pre-empted when the owner needs the node; those GPUs
+    # count as free in the report. Defaults to "shared".
+    shared_queue = cfg.get("shared_queue", "shared")
+    # GPU count per node, used as a fallback when the API doesn't report it.
+    gpu_per_node = cfg.get("gpu_per_node", 8)
+    # k8s namespace of our team's pods; used to mark foreign shared pods in the
+    # report. Optional — when unset, foreign pods are not filtered out.
+    workspace_ns = cfg.get("workspace_ns")
 
     def save(self, **values):
         """Persist one or more keys to config.toml.

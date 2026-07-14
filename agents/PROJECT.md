@@ -6,12 +6,13 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 
 ## Features
 
-- **Workspace & allocation selection on startup** — If no workspace is set in `config.toml` (`region` empty/missing), MTOP shows a blocking single-select menu on launch to choose one of `DGX2-MT`, `A100-MT`, `SR003`, `SR004`, `SR005`, `SR006`, or `SR008`; the choice is persisted as `region`. If `allocation_id` is also missing, a second single-select menu follows (after workspace selection) listing allocations the workspace can access (from `workspace_access` on `/v2/allocations`); the choice is persisted as `allocation_id`, and `region` is updated to the allocation's `region_key` when present. Each prompt appears only until its value is configured; Esc/Ctrl+C at either prompt exits.
+- **Workspace, allocation & queue selection on startup** — If no workspace is set in `config.toml` (`region` empty/missing), MTOP shows a blocking single-select menu on launch to choose one of `DGX2-MT`, `A100-MT`, `SR003`, `SR004`, `SR005`, `SR006`, or `SR008`; the choice is persisted as `region`. If `allocation_id` is also missing, a second single-select menu follows (after workspace selection) listing allocations the workspace can access (from `workspace_access` on `/v2/allocations`); the choice is persisted as `allocation_id`, and `region` is updated to the allocation's `region_key` when present. If `queue_name` is missing, a third single-select menu follows listing the allocation's queues that own at least one node (from `/v2/allocations/{id}/nodes`; queues with no nodes such as the pre-emptible `shared` overlay are excluded); the choice is persisted as `queue_name`. Each prompt appears only until its value is configured; Esc/Ctrl+C at any prompt exits.
 - **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**Utlz** column), instance type, and duration.
 - **Status, queue & allocation filtering** — Press Tab to open a modal with three sections: **Statuses** (Running, Pending, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`), both multi-select checkboxes, plus **Allocation**, a single-select (radio) list of the allocations the current workspace can access (from `workspace_access` on `/v2/allocations`). Any combination of statuses and queues can be shown at once; exactly one allocation is selected at a time. Status/queue selections are persisted to `config.toml` (`statuses` and `hidden_queues`) and restored on startup; queues are stored as a hidden-set so newly-appearing queues show by default. **Starting** is inferred for API `Pending` jobs that already have pods (via monitoring); true queue-wait jobs stay **Pending**.
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
-- **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation.
+- **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation. When `queue_name` is set in `config.toml`, a second bar underneath shows the **occupancy of that queue** on the nodes it owns (GPUs used by the queue / total GPUs on those nodes), refreshed in the background from the rate-limited `/allocations/{id}/nodes` endpoint on a long (5 min) cooldown.
+- **Free-nodes report (`Q`)** — A separate scrollable screen that mirrors `allocation_monitoring/free_nodes_report.py` for the configured `queue_name`: allocation name, queue, node count, GPUs available (counting `shared`-queue GPUs as free since they're pre-empted when the owner needs the node), and per-node detail grouped by occupancy (fully-free nodes, then `1/8`…`7/8`), listing each node with the queue's own tasks (and own `shared` tasks). The node data is requested **once**, when the screen is opened. Scroll with ↑↓, PgUp/PgDn, Home/End; close with `Q` or Esc.
 - **Per-job actions** (Enter on a job):
   - View logs via the API
   - View logs from NFS (`~/.mlspace-logs/`)
@@ -27,7 +28,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ```
 mtop/
 ├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
-├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter
+├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name (+ optional shared_queue, gpu_per_node, workspace_ns)
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
@@ -39,6 +40,7 @@ mtop/
     │   ├── auth.py         # Service auth and token caching
     │   ├── jobs.py         # list_jobs, delete_job, restart_job
     │   ├── allocations.py  # Allocation list and GPU resource status
+    │   ├── nodes.py        # Allocation nodes/queues: free-nodes report + queue occupancy
     │   ├── monitoring.py   # Per-job GPU utilization from the Monitoring API
     │   └── logs.py         # Fetch job logs from the API
     └── ui/                 # Curses UI components
@@ -47,6 +49,7 @@ mtop/
         ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio)
         ├── workspace_menu.py  # First-launch workspace (region) picker
         ├── logs_screen.py  # Scrollable log viewer
+        ├── free_nodes_screen.py  # Scrollable free-nodes report (Q)
         └── notifications.py
 ```
 
@@ -64,6 +67,7 @@ mtop/
 | Enter | Open action menu for selected job |
 | Tab | Open filter menu (statuses & queues multi-select; allocation single-select) |
 | `/` | Search / filter |
+| `Q` | Open the free-nodes report for `queue_name` (fetched once) |
 | Esc / Ctrl+C | Quit |
 
 ## APIs & Documentation
@@ -83,6 +87,10 @@ Base URL: [https://api.ai.cloud.ru](https://api.ai.cloud.ru)
 | `POST /public/v2/jobs/restart` | Restart job (`cloud/jobs.py`) |
 | `GET /public/v2/allocations` | Allocation list; provides `project_id` for monitoring (`cloud/allocations.py`) |
 | `GET /public/v2/allocations/{allocation_id}/resources_status` | Allocation GPU occupancy bar (`cloud/allocations.py`) |
+| `GET /public/v2/allocations/{allocation_id}/nodes` | Nodes (owner queue + `resource_usage`) for the queue occupancy bar & free-nodes report (`cloud/nodes.py`). **Workspace-wide daily quota (~10000/day)** — fetched sparingly |
+| `GET /public/v2/queues/?allocation_id=...` | Resolve queue ids by name (`cloud/nodes.py`) |
+| `GET /public/v2/queues/{queue_id}/pods` | Pods of a queue (`node_name`, `limits.gpu`, `user_email`, ...) for occupancy (`cloud/nodes.py`) |
+| `GET /public/v2/queues/{queue_id}/notebooks` | Jupyter servers of a queue, to tag notebook tasks in the report (`cloud/nodes.py`) |
 
 Docs:
 - [Distributed Train API reference](https://cloud.ru/docs/aicloud/mlspace/concepts/api)

@@ -10,6 +10,7 @@ import time
 import logging
 
 from mtop.cloud import allocations
+from mtop.cloud import nodes
 from mtop.cloud.jobs import list_jobs, JOB_STATUSES, jobs_from_list_response
 from mtop.cloud.monitoring import (
     apply_display_status,
@@ -25,6 +26,7 @@ from mtop.ui.notifications import show_notification
 from mtop.ui.action_menu import show_action_menu
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.workspace_menu import show_workspace_menu
+from mtop.ui.free_nodes_screen import show_free_nodes_screen
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -75,6 +77,9 @@ class JobMonitor:
         self.allocation_name = None
         self.all_jobs_data = []
         self.jobs_error = None
+        # Occupancy of the configured queue (cfg.queue_name) on its own nodes;
+        # refreshed from the rate-limited /nodes endpoint in the background.
+        self.queue_occupancy = None
         self.height, self.width = stdscr.getmaxyx()
         self.jobs_window = curses.newwin(self.height - 8, self.width, 7, 0)
         # Static prefix stays put; only the suffix is typed out on startup.
@@ -227,12 +232,29 @@ class JobMonitor:
             # the allocation, so drop their caches to refetch for the new one.
             reset_cached(list_jobs)
             allocations.reset_allocation_status_cache()
+            nodes.reset_queue_occupancy_cache()
             reset_project_id_cache()
             self.all_jobs_data = []
             self.gpu_total = 0
             self.gpu_used = 0
+            self.queue_occupancy = None
 
         cfg.save(**saved)
+
+    def open_free_nodes_report(self):
+        """Open the scrollable free-nodes report for the configured queue.
+
+        The node data is fetched once, when the screen is opened.
+        """
+        show_free_nodes_screen(
+            self.stdscr,
+            getattr(cfg, "queue_name", None),
+            shared_queue_name=getattr(cfg, "shared_queue", "shared"),
+            allocation_name=self.allocation_name,
+        )
+        self.stdscr.nodelay(True)
+        self.stdscr.timeout(200)
+        self.draw_main_screen()
 
     def api_status_filter(self, selected_statuses):
         if set(self.status_options).issubset(selected_statuses):
@@ -314,52 +336,77 @@ class JobMonitor:
         status = self.filter_label()
         filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
         esc_hint = "ESC: Clear filter" if self.search_query else "ESC/Ctrl+C: Quit"
-        footer_text = f"[{status}]{filter_text} TAB: Filters | /: Search | ↑↓: Navigate | ENTER: Select | {esc_hint}"
+        footer_text = f"[{status}]{filter_text} TAB: Filters | /: Search | Q: Nodes | ↑↓: Navigate | ENTER: Select | {esc_hint}"
         self.stdscr.addstr(
             height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
 
-    def draw_gpu_usage(self):
-        """Draw a horizontal GPU usage bar."""
-        allocation_name = self.allocation_name or "allocation"
-        height, width = self.stdscr.getmaxyx()
-        bar_width = min(width - 4, 80)  # Max visual width, with padding
-        bar_y = 4  # Draw near the top
-        # bar_x = (width - bar_width) // 2
+    @staticmethod
+    def _usage_text(used, total):
+        total = max(1, total)
+        used = min(used, total)
+        return f"{used} / {total} GPUs Used"
 
-        if self.gpu_total == 0:
-            text = "Fetching gpus info"
-            dots = "." * (int(time.time() * 1.2) % 4)
-            self.stdscr.addstr(bar_y, 1, text + dots, curses.color_pair(2))
-            return
-
-        # Prevent divide-by-zero
-        total_gpu_num = max(1, self.gpu_total)
-        used_gpus = min(self.gpu_used, total_gpu_num)
-
-        usage_text = f"{used_gpus} / {total_gpu_num} GPUs Used"
-
-        bar_width = min(
-            width - 4 - len(usage_text) - len(allocation_name), 80
-        )  # Max visual width, with padding
-        used_ratio = used_gpus / total_gpu_num
-        used_bar_len = int(bar_width * used_ratio)
-
-        # GPU usage bar characters
-        used_char = "█"
-        free_char = "░"
+    def _draw_gpu_bar(self, bar_y, label, label_w, used, total, bar_width, bar_color):
+        """Draw one aligned GPU bar: <label padded> <bar> <usage text>."""
+        total = max(1, total)
+        used = min(used, total)
+        usage_text = self._usage_text(used, total)
+        used_bar_len = int(bar_width * used / total)
+        bar_str = "█" * used_bar_len + "░" * (bar_width - used_bar_len)
 
         cur_x = 1
-        self.stdscr.addstr(bar_y, cur_x, allocation_name, curses.color_pair(2))
-        cur_x += len(allocation_name) + 1
-
-        bar_str = used_char * used_bar_len + free_char * (bar_width - used_bar_len)
-
-        # Draw bar
-        self.stdscr.addstr(bar_y, cur_x, bar_str[:bar_width], curses.color_pair(4))
+        self.stdscr.addstr(bar_y, cur_x, label.ljust(label_w), curses.color_pair(2))
+        cur_x += label_w + 1
+        self.stdscr.addstr(bar_y, cur_x, bar_str[:bar_width], bar_color)
         cur_x += len(bar_str[:bar_width]) + 1
-
         self.stdscr.addstr(bar_y, cur_x, usage_text, curses.color_pair(2))
+
+    def draw_gpu_usage(self):
+        """Draw the allocation GPU bar and, below it, the queue occupancy bar.
+
+        Both bars share a label width and bar width so they line up, with one
+        empty line between them. The queue bar (cfg.queue_name) is omitted when
+        no queue is configured.
+        """
+        height, width = self.stdscr.getmaxyx()
+        alloc_label = self.allocation_name or "allocation"
+        queue_name = getattr(cfg, "queue_name", None)
+        queue_label = f"{queue_name} (queue)" if queue_name else None
+        occ = self.queue_occupancy if queue_label else None
+
+        # Shared geometry so both rows align (start of bar and of usage text).
+        labels = [alloc_label] + ([queue_label] if queue_label else [])
+        label_w = max(len(label) for label in labels)
+        usage_w = len("0 / 0 GPUs Used")
+        if self.gpu_total:
+            usage_w = max(usage_w, len(self._usage_text(self.gpu_used, self.gpu_total)))
+        if occ:
+            usage_w = max(usage_w, len(self._usage_text(occ["used"], occ["total"])))
+        bar_width = max(0, min(width - 4 - label_w - usage_w, 80))
+
+        dots = "." * (int(time.time() * 1.2) % 4)
+
+        # Allocation bar (row 3).
+        if self.gpu_total == 0:
+            self.stdscr.addstr(3, 1, ("Fetching gpus info" + dots)[: width - 2], curses.color_pair(2))
+        else:
+            self._draw_gpu_bar(
+                3, alloc_label, label_w, self.gpu_used, self.gpu_total,
+                bar_width, curses.color_pair(4),
+            )
+
+        # Empty line (row 4), the queue occupancy bar (row 5), empty line (row 6).
+        if not queue_label:
+            return
+        if occ:
+            self._draw_gpu_bar(
+                5, queue_label, label_w, occ["used"], occ["total"],
+                bar_width, curses.color_pair(7),
+            )
+        else:
+            text = f"Fetching {queue_name} queue usage"
+            self.stdscr.addstr(5, 1, (text + dots)[: width - 2], curses.color_pair(2))
 
     def draw_main_screen(self):
         """Draw the main screen with job list."""
@@ -482,6 +529,9 @@ class JobMonitor:
                 self.gpu_total = 0
                 self.gpu_used = 0
 
+            if getattr(cfg, "queue_name", None):
+                self.queue_occupancy = nodes.get_queue_occupancy()
+
             self.draw_main_screen()
 
             key = self.stdscr.getch()
@@ -503,6 +553,8 @@ class JobMonitor:
                 show_action_menu(self.jobs_data, self.selected_job, self.stdscr)
             elif key == ord("/"):
                 self.handle_search()
+            elif key in (ord("q"), ord("Q")):
+                self.open_free_nodes_report()
             elif key == ord("\t"):
                 self.open_filter_menu()
             elif key == curses.KEY_RESIZE:
@@ -512,7 +564,7 @@ class JobMonitor:
 
 
 def _prompt_startup_selection(stdscr):
-    """Prompt for workspace and allocation when not yet configured.
+    """Prompt for workspace, allocation and queue when not yet configured.
 
     Returns True if startup can continue, False if the user aborted a prompt.
     """
@@ -542,12 +594,30 @@ def _prompt_startup_selection(stdscr):
             saved["region"] = chosen["region_key"]
         cfg.save(**saved)
 
+    if not getattr(cfg, "queue_name", None):
+        try:
+            queue_names = nodes.queues_with_nodes(cfg.allocation_id)
+        except Exception:
+            queue_names = []
+        if not queue_names:
+            show_notification(
+                stdscr,
+                "No queues with nodes available for this allocation.",
+            )
+            return False
+        chosen_queue = show_workspace_menu(
+            stdscr, queue_names, title="Select a queue"
+        )
+        if not chosen_queue:
+            return False
+        cfg.save(queue_name=chosen_queue)
+
     return True
 
 
 def main(stdscr):
     """Main function to run the job monitor."""
-    if not cfg.region or not cfg.allocation_id:
+    if not cfg.region or not cfg.allocation_id or not getattr(cfg, "queue_name", None):
         setup_colors()
     if not _prompt_startup_selection(stdscr):
         return
