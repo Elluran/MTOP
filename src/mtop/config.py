@@ -2,17 +2,42 @@ from pathlib import Path
 import toml
 import tomlkit
 
+EMPTY_CREDS_TEMPLATE = """client_id = ""
+client_secret = ""
+workspace_api_key = ""
+workspace_id = ""
+"""
+
+CREDS_MISSING_MSG = (
+    "Please fill in creds.toml with your Cloud.ru credentials "
+    "(client_id, client_secret, workspace_api_key, workspace_id). "
+    "See README.md for setup instructions."
+)
+
+CREDS_KEYS = ("client_id", "client_secret", "workspace_api_key", "workspace_id")
+
+
+def _ensure_creds_file(path: Path) -> None:
+    if not path.exists() or path.stat().st_size == 0:
+        path.write_text(EMPTY_CREDS_TEMPLATE)
+
+
+def creds_are_configured(creds: dict) -> bool:
+    return all(creds.get(key) for key in CREDS_KEYS)
+
 
 class Config:
     script_dir = Path(__file__).parent.parent.parent
     creds_path = script_dir / "creds.toml"
+    _ensure_creds_file(creds_path)
     with open(creds_path, "r") as file:
-        creds = toml.load(file)
+        creds = toml.load(file) or {}
 
     client_id = creds.get("client_id")
     client_secret = creds.get("client_secret")
     workspace_api_key = creds.get("workspace_api_key")
     workspace_id = creds.get("workspace_id")
+    creds_missing = not creds_are_configured(creds)
 
     config_path = script_dir / "config.toml"
     if not config_path.exists():

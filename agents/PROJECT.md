@@ -32,7 +32,7 @@ mtop/
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
-    ├── config.py           # Loads creds.toml and config.toml (creates empty config.toml if absent) into a Config singleton
+    ├── config.py           # Loads creds.toml and config.toml (creates empty templates if absent) into a Config singleton
     ├── text_utils.py       # Text wrapping helpers for the UI
     ├── utils.py            # API call cooldown and background-thread caching decorators
     ├── get_nfs_logs.py     # Resolves log file paths on NFS for a job
@@ -55,7 +55,7 @@ mtop/
 
 ## Configuration & Usage
 
-1. Fill in `creds.toml` at the project root. `config.toml` is created empty on first launch if missing; workspace, allocation, and queue are then chosen via startup menus and persisted automatically.
+1. Fill in `creds.toml` at the project root. Both `creds.toml` and `config.toml` are created with empty templates on first launch if missing; MTOP exits with an error until `creds.toml` is filled in. Workspace, allocation, and queue are then chosen via startup menus and persisted automatically.
 2. Install: `pip install -e .` (or use `uv`).
 3. Run: `mtop`
 

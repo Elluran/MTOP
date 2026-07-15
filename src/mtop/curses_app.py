@@ -19,7 +19,7 @@ from mtop.cloud.monitoring import (
     reset_project_id_cache,
 )
 
-from .config import config as cfg
+from .config import CREDS_MISSING_MSG, config as cfg
 from mtop.utils import reset_cached
 from mtop.ui.job_list import draw_job_list
 from mtop.ui.notifications import show_notification
@@ -627,6 +627,9 @@ def main(stdscr):
 
 
 def main_wrapper():
+    if cfg.creds_missing:
+        print(CREDS_MISSING_MSG, file=sys.stderr)
+        sys.exit(1)
     try:
         os.environ.setdefault("ESCDELAY", "25")
         curses.wrapper(main)
