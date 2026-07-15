@@ -75,7 +75,7 @@ def _build_report_lines(data: dict) -> list[tuple[str, int]]:
         )
     )
     for row in full_free:
-        lines.append((f"   {row['node']}", green))
+        lines.append((f"   {row['node']}", normal))
     lines.append(("", normal))
 
     for used in range(1, gpn):
