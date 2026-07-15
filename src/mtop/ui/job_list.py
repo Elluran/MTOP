@@ -1,6 +1,20 @@
 import curses
 import logging
+from datetime import datetime, timedelta, timezone
+
 from mtop.text_utils import wrap_text, wrap_instance_type
+
+UTC_PLUS_3 = timezone(timedelta(hours=3))
+
+
+def format_created_dt(value: str) -> str:
+    if not value:
+        return value
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.astimezone(UTC_PLUS_3).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return value
 
 
 def get_status_color(status, is_selected, default):
@@ -195,7 +209,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         "Status": 10,  # Status - "Running" fits in 8
         "P": 2,
         "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
-        "Created": 19,  # Created - "2025-07-19T10:55:59Z" needs 19
+        "Created": 19,  # Created - "2025-07-19 13:55:59" (UTC+3) needs 19
         "GPUs": 4,  # GPUs - max expected is 4 chars
         "Utlz": 4,  # GPU utilization % over the last hour
         "Duration": 8,  # Duration - "00:03:42" needs 8, could be longer for days
@@ -250,6 +264,8 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                 text = format_gpu_util(
                     job.get("gpu_util"), job.get("gpu_util_pending", False)
                 )
+            elif header == "Created":
+                text = format_created_dt(str(job.get("created_dt", "")))
             else:
                 text = str(job[header_to_data_key[header]])
             col_width = col_widths[header]
