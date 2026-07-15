@@ -18,7 +18,7 @@
 
 Тут надо один раз пережить процесс получения ключей в клауде
 1. ```git clone``` 
-2. Заполните `creds.toml` в корне проекта. Для этого надо открыть свой профиль в cloud.ru и перейти в "Ключи доступа", там создать ключ. Key ID (логин) — это client_id, а Key Secret (пароль) — это client_secret. Далее надо получить ключи для workspace. Distiruted Train -> Обзор -> Воркспейсы -> Нажать на название воркспейса -> API Keys Distributed Train. x-workspace-id — это workspace_id, x-api-key — это workspace_api_key
+2. Создайте и заполните `creds.toml` в корне проекта. 
 
 ```
 client_id = ""
@@ -26,6 +26,12 @@ client_secret = ""
 workspace_api_key = ""
 workspace_id = ""
 ```
+
+Для этого надо открыть свой профиль в cloud.ru и перейти в "Ключи доступа", там создать ключ (можно нажать сюда https://console.cloud.ru/profile/apiKeys). Key ID (логин) — это client_id, а Key Secret (пароль) — это client_secret. 
+
+Далее надо получить ключи для workspace. Distiruted Train -> Обзор -> Воркспейсы -> Нажать на название воркспейса -> API Keys Distributed Train. x-workspace-id — это workspace_id, x-api-key — это workspace_api_key
+
+
 3. Активируйте своё conda окружение `conda activate your_env`
 4. `pip install -e .`
 5. `mtop`
