@@ -228,18 +228,35 @@ class JobMonitor:
             if chosen.get("region_key"):
                 saved["region"] = chosen["region_key"]
             self.allocation_name = chosen_alloc
-            # The job list, GPU usage bar and monitoring project all key off
-            # the allocation, so drop their caches to refetch for the new one.
-            reset_cached(list_jobs)
-            allocations.reset_allocation_status_cache()
-            nodes.reset_queue_occupancy_cache()
-            reset_project_id_cache()
-            self.all_jobs_data = []
-            self.gpu_total = 0
-            self.gpu_used = 0
-            self.queue_occupancy = None
+            self._reset_scope_caches()
 
         cfg.save(**saved)
+
+    def _reset_scope_caches(self):
+        """Drop cached job/allocation/queue data after scope changes."""
+        reset_cached(list_jobs)
+        allocations.reset_allocation_status_cache()
+        nodes.reset_queue_occupancy_cache()
+        reset_project_id_cache()
+        self.all_jobs_data = []
+        self.gpu_total = 0
+        self.gpu_used = 0
+        self.queue_occupancy = None
+        self.known_queues = []
+
+    def open_setup_menu(self):
+        """Re-run workspace, allocation and queue selection."""
+        if not _prompt_setup_reconfigure(self.stdscr):
+            self.stdscr.nodelay(True)
+            self.stdscr.timeout(200)
+            self.draw_main_screen()
+            return
+
+        self._reset_scope_caches()
+        self.allocation_name = self.current_allocation_name(block=True)
+        self.stdscr.nodelay(True)
+        self.stdscr.timeout(200)
+        self.draw_main_screen()
 
     def open_free_nodes_report(self):
         """Open the scrollable free-nodes report for the configured queue.
@@ -336,7 +353,7 @@ class JobMonitor:
         status = self.filter_label()
         filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
         esc_hint = "ESC: Clear filter" if self.search_query else "ESC/Ctrl+C: Quit"
-        footer_text = f"[{status}]{filter_text} TAB: Filters | /: Search | Q: Nodes | ↑↓: Navigate | ENTER: Select | {esc_hint}"
+        footer_text = f"[{status}]{filter_text} TAB: Filters | /: Search | Q: Nodes | S: Setup | ↑↓: Navigate | ENTER: Select | {esc_hint}"
         self.stdscr.addstr(
             height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
         )
@@ -555,6 +572,8 @@ class JobMonitor:
                 self.handle_search()
             elif key in (ord("q"), ord("Q")):
                 self.open_free_nodes_report()
+            elif key in (ord("s"), ord("S")):
+                self.open_setup_menu()
             elif key == ord("\t"):
                 self.open_filter_menu()
             elif key == curses.KEY_RESIZE:
@@ -612,6 +631,56 @@ def _prompt_startup_selection(stdscr):
             return False
         cfg.save(queue_name=chosen_queue)
 
+    return True
+
+
+def _prompt_setup_reconfigure(stdscr):
+    """Re-run workspace, allocation and queue selection.
+
+    All three prompts are always shown. Choices are persisted only after the
+    queue step succeeds; Esc/Ctrl+C at any step aborts without changing config.
+    """
+    chosen = show_workspace_menu(stdscr, WORKSPACES)
+    if not chosen:
+        return False
+    saved = {"region": chosen}
+
+    allocs = allocations.allocations_for_workspace()
+    alloc_names = sorted(a.get("name") for a in allocs if a.get("name"))
+    if not alloc_names:
+        show_notification(
+            stdscr,
+            "No allocations available for this workspace.",
+        )
+        return False
+    chosen_name = show_workspace_menu(
+        stdscr, alloc_names, title="Select an allocation"
+    )
+    if not chosen_name:
+        return False
+    chosen_alloc = next(a for a in allocs if a.get("name") == chosen_name)
+    saved["allocation_id"] = chosen_alloc["id"]
+    if chosen_alloc.get("region_key"):
+        saved["region"] = chosen_alloc["region_key"]
+
+    try:
+        queue_names = nodes.queues_with_nodes(chosen_alloc["id"])
+    except Exception:
+        queue_names = []
+    if not queue_names:
+        show_notification(
+            stdscr,
+            "No queues with nodes available for this allocation.",
+        )
+        return False
+    chosen_queue = show_workspace_menu(
+        stdscr, queue_names, title="Select a queue"
+    )
+    if not chosen_queue:
+        return False
+    saved["queue_name"] = chosen_queue
+
+    cfg.save(**saved)
     return True
 
 
