@@ -59,11 +59,16 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
     stdscr.nodelay(False)
     stdscr.timeout(-1)
 
+    wrapped_logs = []
+    wrapped_width = None
+
     while True:
         stdscr.erase()
         height, width = stdscr.getmaxyx()
         visible_lines = max(1, height - 4)
-        wrapped_logs = wrap_logs(logs_content, width)
+        if wrapped_width != width:
+            wrapped_logs = wrap_logs(logs_content, width)
+            wrapped_width = width
         max_scroll = max(0, len(wrapped_logs) - visible_lines)
         scroll_pos = min(scroll_pos, max_scroll)
         header = "Job Logs · ↑↓ PgUp/PgDn Home/End · ←→ file · Esc close"
@@ -131,10 +136,12 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
             logs_idx = min(len(paths) - 1, logs_idx + 1) if paths else 0
             logs_content, logs_path = load_nfs(logs_idx)
             scroll_pos = 0
+            wrapped_width = None
         elif search_nfs and key == curses.KEY_LEFT:
             logs_idx = max(0, logs_idx - 1)
             logs_content, logs_path = load_nfs(logs_idx)
             scroll_pos = 0
+            wrapped_width = None
 
     stdscr.erase()
     stdscr.nodelay(False)
