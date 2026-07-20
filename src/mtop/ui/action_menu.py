@@ -121,7 +121,21 @@ def show_action_menu(jobs_data, selected_job, stdscr):
     details.extend(wrap_text(f"Nodes: {nodes_text}", content_width)[:2])
     details.extend(wrap_text(f"Description: {job_description}", content_width)[:2])
     details = details[: max(1, height - len(options) - 8)]
-    menu_height = min(height, len(details) + len(options) + 7)
+
+    kitten = [
+        r"       |\      _,,,---,,_",
+        r"ZZZzz  /,`.-'`'    -.  ;-;;,_",
+        r"      |,4-  ) )-,_. ,\ (  `'-'",
+        r"     '---''(_/--'  `-'\_)",
+    ]
+    kitten_width = max(len(line) for line in kitten)
+    kitten_col = menu_width - kitten_width - 3
+    show_kitten = kitten_col >= 28
+
+    wrapped_name = wrap_text(job_name, menu_width - 4)
+    name_lines = wrapped_name[:2]
+    header_lines = 1 + len(name_lines) + len(details)
+    menu_height = min(height, header_lines + len(options) + 3)
     menu_y = (height - menu_height) // 2
     menu_x = (width - menu_width) // 2
 
@@ -129,19 +143,19 @@ def show_action_menu(jobs_data, selected_job, stdscr):
     menu_win.keypad(True)
     menu_win.box()
 
-    current_line = 1
-    wrapped_name = wrap_text(job_name, menu_width - 4)
-    menu_win.addstr(
-        current_line, 2, "Job details", curses.color_pair(3) | curses.A_BOLD
-    )
-    current_line += 1
-    for line in wrapped_name[:2]:
+    menu_win.addstr(1, 2, "Job details", curses.color_pair(3) | curses.A_BOLD)
+    current_line = 2
+    for line in name_lines:
         menu_win.addstr(current_line, 2, line, curses.color_pair(2) | curses.A_BOLD)
         current_line += 1
     for line in details:
         menu_win.addstr(current_line, 2, line[:content_width], curses.color_pair(2))
         current_line += 1
     current_line += 1
+    if show_kitten:
+        kitten_row = menu_height - 1 - len(kitten)
+        for idx, line in enumerate(kitten):
+            menu_win.addstr(kitten_row + idx, kitten_col, line, curses.color_pair(2))
     selected_option_idx = 0
 
     def curr_option():
