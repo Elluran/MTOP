@@ -1,6 +1,13 @@
 import unittest
 
-from mtop.ui.job_list import node_tree_lines, priority_symbol, seconds_to_dhm
+from mtop.ui.job_list import (
+    format_created_dt,
+    format_gpu_util,
+    node_tree_lines,
+    priority_symbol,
+    seconds_to_dhm,
+    table_fits,
+)
 
 
 class JobListTest(unittest.TestCase):
@@ -11,9 +18,13 @@ class JobListTest(unittest.TestCase):
         self.assertEqual(priority_symbol("low"), "L")
         self.assertEqual(priority_symbol("shared-low"), "L")
         self.assertEqual(priority_symbol(None), "?")
+        self.assertEqual(priority_symbol(""), "?")
+        self.assertEqual(priority_symbol("unknown"), "?")
 
     def test_duration(self):
         self.assertEqual(seconds_to_dhm("90061s"), "01:01:01")
+        self.assertEqual(seconds_to_dhm(90061), "01:01:01")
+        self.assertEqual(seconds_to_dhm("0s"), "00:00:00")
         self.assertEqual(seconds_to_dhm(None), "—")
         self.assertEqual(seconds_to_dhm("invalid"), "—")
 
@@ -30,6 +41,59 @@ class JobListTest(unittest.TestCase):
             node_tree_lines("job-1", {"job-2"}, {"nodes": ["node-1"]}),
             [],
         )
+
+    def test_node_tree_dedupes_and_sorts(self):
+        self.assertEqual(
+            node_tree_lines(
+                "job-1",
+                {"job-1"},
+                {"nodes": ["node-b", "node-a", "node-b"]},
+            ),
+            ["├─ node-a", "└─ node-b"],
+        )
+
+    def test_node_tree_loading_and_error(self):
+        self.assertEqual(
+            node_tree_lines("job-1", {"job-1"}, {"loading": True}),
+            ["└─ Loading nodes..."],
+        )
+        self.assertEqual(
+            node_tree_lines("job-1", {"job-1"}, {"error": "boom"}),
+            ["└─ Nodes unavailable: boom"],
+        )
+
+    def test_node_tree_empty_nodes(self):
+        self.assertEqual(
+            node_tree_lines("job-1", {"job-1"}, {"nodes": []}),
+            ["└─ No assigned nodes"],
+        )
+        self.assertEqual(
+            node_tree_lines("job-1", {"job-1"}, {}),
+            ["└─ No assigned nodes"],
+        )
+
+    def test_format_created_dt(self):
+        self.assertEqual(
+            format_created_dt("2025-07-19T10:55:59Z"),
+            "2025-07-19 13:55:59",
+        )
+        self.assertEqual(format_created_dt(""), "")
+        self.assertEqual(format_created_dt("not-a-date"), "not-a-date")
+
+    def test_format_gpu_util(self):
+        self.assertEqual(format_gpu_util(50), "50%")
+        self.assertEqual(format_gpu_util(0), "0%")
+        self.assertEqual(format_gpu_util(150), "100%")
+        self.assertEqual(format_gpu_util(100), "100%")
+        self.assertEqual(format_gpu_util(None), "?")
+        self.assertEqual(format_gpu_util(50, pending=True), "..")
+
+    def test_table_fits(self):
+        headers = ["A", "B"]
+        col_widths = {"A": 5, "B": 5}
+        self.assertTrue(table_fits(20, 10, headers, col_widths))
+        self.assertFalse(table_fits(5, 10, headers, col_widths))
+        self.assertFalse(table_fits(20, 3, headers, col_widths))
 
 
 if __name__ == "__main__":
