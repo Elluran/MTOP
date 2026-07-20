@@ -78,7 +78,7 @@ def _build_report_lines(data: dict) -> list[tuple[str, int]]:
         lines.append((f"   {row['node']}", normal))
     lines.append(("", normal))
 
-    for used in range(1, gpn):
+    for used in range(1, gpn + 1):
         group = by_used.get(used, [])
         if not group:
             continue
@@ -175,6 +175,8 @@ def show_free_nodes_screen(
         )
 
     stdscr.keypad(True)
+    stdscr.nodelay(False)
+    stdscr.timeout(-1)
     scroll_pos = 0
 
     while True:
@@ -214,7 +216,7 @@ def show_free_nodes_screen(
 
         key = stdscr.getch()
 
-        if key in (27, ord("q"), ord("Q")):
+        if key in (27, ord("Q")):
             break
         elif key == curses.KEY_UP and scroll_pos > 0:
             scroll_pos -= 1
@@ -230,3 +232,4 @@ def show_free_nodes_screen(
             scroll_pos = max_scroll
 
     stdscr.erase()
+    stdscr.timeout(200)

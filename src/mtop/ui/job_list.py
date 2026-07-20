@@ -25,7 +25,7 @@ def get_status_color(status, is_selected, default):
         return curses.color_pair(7)
     elif status == "Completed":
         return curses.color_pair(4)
-    elif status == "Pending":
+    elif status in ("Pending", "InQueue"):
         return curses.color_pair(3)
     elif status == "Starting":
         return curses.color_pair(6)
@@ -38,12 +38,14 @@ def get_status_color(status, is_selected, default):
 
 
 def priority_symbol(priority_class: str) -> str:
-    priority = (priority_class or "medium").lower()
+    priority = (priority_class or "").lower()
     if priority in ("high",):
         return "H"
     if priority in ("low", "shared-low"):
         return "L"
-    return "M"
+    if priority in ("medium", "shared-medium"):
+        return "M"
+    return "?"
 
 
 def get_priority_color(symbol, is_selected, default):
@@ -53,7 +55,9 @@ def get_priority_color(symbol, is_selected, default):
         return curses.color_pair(5)
     if symbol == "L":
         return curses.color_pair(3)
-    return curses.color_pair(4)
+    if symbol == "M":
+        return curses.color_pair(4)
+    return default
 
 
 MIN_TABLE_HEIGHT = 4
@@ -152,10 +156,13 @@ def seconds_to_dhm(time_str):
         String in format "dd:hh:mm"
     """
     # Extract the numeric value
-    if isinstance(time_str, str):
-        seconds = int(time_str.rstrip("s"))
-    else:
-        seconds = int(time_str)
+    try:
+        if isinstance(time_str, str):
+            seconds = int(time_str.rstrip("s"))
+        else:
+            seconds = int(time_str)
+    except (TypeError, ValueError):
+        return "—"
 
     # Calculate days, hours, and minutes
     days = seconds // 86400  # 86400 seconds in a day
@@ -170,7 +177,31 @@ def seconds_to_dhm(time_str):
     return f"{days:02d}:{hours:02d}:{minutes:02d}"
 
 
-def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset):
+def node_tree_lines(job_name, expanded_job_names, node_state):
+    if not job_name or job_name not in (expanded_job_names or set()):
+        return []
+    if node_state.get("loading"):
+        return ["└─ Loading nodes..."]
+    if node_state.get("error"):
+        return [f"└─ Nodes unavailable: {node_state['error']}"]
+    nodes = sorted(set(node_state.get("nodes") or []))
+    if not nodes:
+        return ["└─ No assigned nodes"]
+    return [
+        f"{'└' if index == len(nodes) - 1 else '├'}─ {node}"
+        for index, node in enumerate(nodes)
+    ]
+
+
+def draw_job_list(
+    stdscr,
+    jobs_data,
+    selected_job,
+    bottommost_job,
+    scroll_offset,
+    expanded_job_names=None,
+    node_states=None,
+):
     """Draw the list of jobs."""
     height, width = stdscr.getmaxyx()
     current_row = 0
@@ -181,6 +212,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         "Status",
         "P",
         "Description",
+        "Queue",
         "Created",
         "GPUs",
         "Utlz",
@@ -192,6 +224,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         "Job Name": "job_name",
         "Status": "status",
         "P": "priority_class",
+        "Queue": "queue_name",
         "Description": "job_desc",
         "Created": "created_dt",
         "GPUs": "gpu_count",
@@ -208,6 +241,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     fixed_widths = {
         "Status": 10,  # Status - "Running" fits in 8
         "P": 2,
+        "Queue": 16,
         "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
         "Created": 19,  # Created - "2025-07-19 13:55:59" (UTC+3) needs 19
         "GPUs": 4,  # GPUs - max expected is 4 chars
@@ -220,6 +254,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     remaining_width = usable_width - fixed_total
 
     if remaining_width < 25:
+        fixed_widths["Queue"] = 10
         fixed_widths["Instance Type"] = 7
         fixed_total = sum(fixed_widths.values())
         remaining_width = usable_width - fixed_total
@@ -228,7 +263,6 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         fixed_total = sum(fixed_widths.values())
         remaining_width = usable_width - fixed_total
 
-    # Distribute remaining width between Job Name and Description
     job_name_width = min(max(20, remaining_width * 55 // 100), 47)
     description_width = max(12, remaining_width - job_name_width)
 
@@ -257,7 +291,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         max_lines = 1
         for header in headers:
             if header == "P":
-                text = priority_symbol(job.get("priority_class", "medium"))
+                text = priority_symbol(job.get("priority_class"))
             elif header == "Status":
                 text = str(job.get("display_status", job.get("status", "")))
             elif header == "Utlz":
@@ -267,7 +301,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
             elif header == "Created":
                 text = format_created_dt(str(job.get("created_dt", "")))
             else:
-                text = str(job[header_to_data_key[header]])
+                text = str(job.get(header_to_data_key[header], ""))
             col_width = col_widths[header]
 
             if header in ["Job Name", "Description"]:
@@ -284,7 +318,12 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
             wrapped_columns.append(wrapped_lines)
             max_lines = max(max_lines, len(wrapped_lines))
 
-        job_display_data.append((wrapped_columns, max_lines))
+        tree_lines = node_tree_lines(
+            job.get("job_name"),
+            expanded_job_names,
+            (node_states or {}).get(job.get("job_name"), {}),
+        )
+        job_display_data.append((wrapped_columns, max_lines, tree_lines))
 
     # Draw job data with proper wrapping
     visible_rows = height - current_row - 4  # Leave space for footer
@@ -293,14 +332,18 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
     if len(job_display_data) == 0:
         return
 
-    required_lines = job_display_data[selected_job][1]
+    required_lines = (
+        job_display_data[selected_job][1]
+        + len(job_display_data[selected_job][2])
+    )
     skip_lines = selected_job
 
     for i in range(selected_job - 1, -1, -1):
-        wrapped_columns, max_lines = job_display_data[i]
-        if required_lines + max_lines < visible_rows:
+        wrapped_columns, max_lines, tree_lines = job_display_data[i]
+        row_lines = max_lines + len(tree_lines)
+        if required_lines + row_lines < visible_rows:
             skip_lines = i
-            required_lines += max_lines + 1
+            required_lines += row_lines + 1
         else:
             break
 
@@ -310,7 +353,7 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
         # if current_row >= height - 2:  # Stop if we run out of space
         #     break
 
-        wrapped_columns, max_lines = job_display_data[job_idx]
+        wrapped_columns, max_lines, tree_lines = job_display_data[job_idx]
 
         # Check if we have enough space for this job's rows
         lines_left = max(height - current_row, 0)
@@ -389,13 +432,38 @@ def draw_job_list(stdscr, jobs_data, selected_job, bottommost_job, scroll_offset
                     pass
                 x += col_width + 1
 
-        if max_lines != 0:
-            stdscr.addstr(
-                current_row + max_lines,
-                0,
-                "-" * available_width,
-                curses.color_pair(2) | curses.A_DIM,
-            )
-            current_row += max_lines + 1
+        tree_lines = tree_lines[
+            : max(0, height - 2 - (current_row + max_lines))
+        ]
+        tree_attr = (
+            curses.color_pair(1)
+            if job_idx == selected_job
+            else curses.color_pair(6)
+        )
+        for offset, line in enumerate(tree_lines):
+            row = current_row + max_lines + offset
+            try:
+                clear_row(stdscr, row, available_width, tree_attr)
+                stdscr.addstr(
+                    row,
+                    2,
+                    line[: max(0, available_width - 3)],
+                    tree_attr,
+                )
+            except curses.error:
+                pass
+
+        total_lines = max_lines + len(tree_lines)
+        if total_lines != 0:
+            try:
+                stdscr.addstr(
+                    current_row + total_lines,
+                    0,
+                    "-" * available_width,
+                    curses.color_pair(2) | curses.A_DIM,
+                )
+            except curses.error:
+                pass
+            current_row += total_lines + 1
 
     # breakpoint()

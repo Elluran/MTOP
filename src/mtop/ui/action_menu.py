@@ -1,7 +1,7 @@
 import curses
 import subprocess
 from mtop.text_utils import wrap_text
-from mtop.cloud.jobs import delete_job, restart_job
+from mtop.cloud.jobs import delete_job, get_job_nodes, restart_job
 from mtop.config import config as cfg
 from mtop.ui.logs_screen import show_logs_screen
 from mtop.ui.notifications import show_notification
@@ -16,7 +16,9 @@ def show_confirmation_dialog(
 ) -> bool:
     """Show a yes/no confirmation dialog. Returns True if confirmed."""
     height, width = stdscr.getmaxyx()
-    dialog_width = min(60, width - 4)
+    if height < 10 or width < 20:
+        return False
+    dialog_width = max(20, min(60, width - 2))
     dialog_height = 10
     dialog_y = (height - dialog_height) // 2
     dialog_x = (width - dialog_width) // 2
@@ -27,10 +29,15 @@ def show_confirmation_dialog(
     dialog_win.box()
 
     # Title and message
-    dialog_win.addstr(1, 2, title, curses.color_pair(5) | curses.A_BOLD)
+    dialog_win.addstr(
+        1,
+        2,
+        title[: dialog_width - 4],
+        curses.color_pair(5) | curses.A_BOLD,
+    )
 
     wrapped_name = wrap_text(job_name, dialog_width - 4)
-    dialog_win.addstr(3, 2, prompt, curses.color_pair(2))
+    dialog_win.addstr(3, 2, prompt[: dialog_width - 4], curses.color_pair(2))
     for i, line in enumerate(wrapped_name[:2]):
         dialog_win.addstr(4 + i, 2, line, curses.color_pair(2))
 
@@ -51,7 +58,7 @@ def show_confirmation_dialog(
             prefix = ">" if i == selected_option else " "
             dialog_win.addstr(7 + i, 2, f"{prefix} {option} ({option[0]})", color)
 
-        # dialog_win.refresh()
+        dialog_win.refresh()
 
         key = dialog_win.getch()
 
@@ -76,80 +83,79 @@ def show_confirmation_dialog(
 
 def show_action_menu(jobs_data, selected_job, stdscr):
     """Show the action menu for selected job."""
+    if not jobs_data or not 0 <= selected_job < len(jobs_data):
+        return
     job = jobs_data[selected_job]
-    job_name = job["job_name"]
-    job_description = job["job_desc"]
+    job_name = job.get("job_name") or "—"
+    job_description = job.get("job_desc") or "—"
+    try:
+        node_names = get_job_nodes(
+            job_name,
+            cfg.workspace_api_key,
+            cfg.workspace_id,
+        )
+        nodes_text = ", ".join(node_names) if node_names else "not assigned"
+    except Exception:
+        nodes_text = "unavailable"
 
     height, width = stdscr.getmaxyx()
-    menu_width = min(60, width - 4)
-
-    wrapped_description = wrap_text(job_description, menu_width - 4)
-
-    num_of_actions = 6
-    header_height = 1
-    margin = 3
-    name_height = 1
-    paddings = 2
-    desc_height = len(wrapped_description)
-
-    total_height = (
-        num_of_actions + header_height + margin + name_height + paddings + desc_height
-    )
-
-    menu_height = total_height
-    menu_y = (height - menu_height) // 2
-    menu_x = (width - menu_width) // 2
-
-    # Create menu window
-    menu_win = curses.newwin(menu_height, menu_width, menu_y, menu_x)
-    menu_win.keypad(True)  # Enable arrow keys
-    menu_win.box()
-
-    current_line = 1
-
-    # Title
-    wrapped_name = wrap_text(job_name, menu_width - 4)
-    menu_win.addstr(
-        current_line, 2, "Select action for:", curses.color_pair(3) | curses.A_BOLD
-    )
-
-    current_line += 1
-
-    for i, line in enumerate(wrapped_name[:2]):  # Show max 2 lines
-        menu_win.addstr(current_line + i, 2, line, curses.color_pair(2) | curses.A_BOLD)
-        current_line += 1
-
-    current_line += 1
-
-    for i, line in enumerate(wrapped_description):
-        menu_win.addstr(4 + i, 2, line, curses.color_pair(2) | curses.A_BOLD)
-        current_line += 1
-
-    kitten = r"""
-       |\      _,,,---,,_
-ZZZzz  /,`.-'`'    -.  ;-;;,_
-      |,4-  ) )-,_. ,\ (  `'-'
-     '---''(_/--'  `-'\_)
-"""
-
-    for idx, s in enumerate(kitten.split("\n")):
-        menu_win.addstr(current_line + idx, 25, s, curses.color_pair(2))
-
-    current_line += 2
-
-    # Menu options
+    if height < 14 or width < 22:
+        show_notification(stdscr, "Terminal is too small for job details")
+        return
+    menu_width = max(20, min(88, width - 2))
+    content_width = max(1, menu_width - 4)
     options = [
         "Show logs",
         "Show NFS logs",
         "SSH rank 0",
         "Restart Job",
         "Stop Job",
-        "Cancel",
+        "Close",
     ]
+    details = [
+        f"Status: {job.get('display_status', job.get('status', '—'))}",
+        f"Priority: {job.get('priority_class') or '?'}",
+        f"Queue: {job.get('queue_name') or '—'}",
+        f"GPUs: {job.get('gpu_count', '—')}",
+    ]
+    details.extend(wrap_text(f"Nodes: {nodes_text}", content_width)[:2])
+    details.extend(wrap_text(f"Description: {job_description}", content_width)[:2])
+    details = details[: max(1, height - len(options) - 8)]
+    menu_height = min(height, len(details) + len(options) + 7)
+    menu_y = (height - menu_height) // 2
+    menu_x = (width - menu_width) // 2
+
+    menu_win = curses.newwin(menu_height, menu_width, menu_y, menu_x)
+    menu_win.keypad(True)
+    menu_win.box()
+
+    current_line = 1
+    wrapped_name = wrap_text(job_name, menu_width - 4)
+    menu_win.addstr(
+        current_line, 2, "Job details", curses.color_pair(3) | curses.A_BOLD
+    )
+    current_line += 1
+    for line in wrapped_name[:2]:
+        menu_win.addstr(current_line, 2, line, curses.color_pair(2) | curses.A_BOLD)
+        current_line += 1
+    for line in details:
+        menu_win.addstr(current_line, 2, line[:content_width], curses.color_pair(2))
+        current_line += 1
+    current_line += 1
     selected_option_idx = 0
 
     def curr_option():
         return options[selected_option_idx]
+
+    def notify_result(action, result):
+        if not isinstance(result, dict):
+            show_notification(stdscr, f"{action} failed: invalid API response")
+            return
+        error = result.get("error_message") or result.get("detail")
+        if error or result.get("status_code"):
+            show_notification(stdscr, f"{action} failed: {error or 'API error'}")
+        else:
+            show_notification(stdscr, f"{action} requested")
 
     while True:
         # Draw options
@@ -180,22 +186,24 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                     title="Confirm Restart Job",
                     prompt="Restart job (creates a new job with same params):",
                 ):
-                    _ = restart_job(
+                    result = restart_job(
                         job_name,
                         cfg.workspace_api_key,
                         cfg.workspace_id,
                     )
+                    notify_result("Restart", result)
                 return
             elif curr_option() == "Stop Job":
                 menu_win.clear()
                 del menu_win
                 if show_confirmation_dialog(stdscr, job_name):
-                    delete_job(
+                    result = delete_job(
                         job_name,
                         cfg.region,
                         cfg.workspace_api_key,
                         cfg.workspace_id,
                     )
+                    notify_result("Stop", result)
                 return
             elif curr_option() == "Show logs":
                 menu_win.clear()
@@ -208,20 +216,30 @@ ZZZzz  /,`.-'`'    -.  ;-;;,_
                 show_logs_screen(stdscr, job_name, search_nfs=True)
                 return
             elif curr_option() == "SSH rank 0":
+                error = None
+                curses.def_prog_mode()
                 curses.endwin()
-                subprocess.run(['reset', '-I'], check=False)
-                subprocess.run(
-                    [
-                        "mlspace",
-                        "ssh",
-                        "by-rank",
-                        "--rank",
-                        "0",
-                        job_name
-                    ]
-                )
-                stdscr.refresh()
-            elif curr_option() == "Cancel":
+                try:
+                    subprocess.run(
+                        [
+                            "mlspace",
+                            "ssh",
+                            "by-rank",
+                            "--rank",
+                            "0",
+                            job_name,
+                        ],
+                        check=False,
+                    )
+                except OSError as exc:
+                    error = str(exc)
+                finally:
+                    curses.reset_prog_mode()
+                    curses.curs_set(0)
+                    stdscr.refresh()
+                if error:
+                    show_notification(stdscr, f"SSH failed: {error}")
+            elif curr_option() == "Close":
                 break
         elif key == 27:  # ESC
             break

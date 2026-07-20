@@ -11,7 +11,7 @@ def get_job_logs(
     url = f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}/logs"
     access_token = get_token()
 
-    headers = {"Authorization": access_token}
+    headers = {"Authorization": f"Bearer {access_token}"}
     if api_key:
         headers["X-Api-Key"] = api_key
     if workspace_id:
@@ -24,18 +24,18 @@ def get_job_logs(
             url,
             headers=headers,
             stream=False,
-            params = params,
-            timeout=15
+            params=params,
+            timeout=15,
         )
-    except requests.exceptions.ReadTimeout:
-        return "Cloud.ru: timeout"
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(f"Logs request failed: {exc}") from exc
 
     # If non-JSON text logs are returned, .json() will fail; handle both.
     ctype = r.headers.get("Content-Type", "")
     if r.status_code != 200:
         try:
             err = r.json()
-        except Exception:
+        except ValueError:
             err = r.text
         raise RuntimeError(f"Logs request failed (HTTP {r.status_code}): {err}")
 

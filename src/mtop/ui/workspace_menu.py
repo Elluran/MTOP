@@ -26,6 +26,8 @@ def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
     menu_height = len(workspaces) + 6
 
     height, width = stdscr.getmaxyx()
+    if height < 6 or width < 20 or not workspaces:
+        return None
     menu_height = min(menu_height, height)
     menu_y = max(0, (height - menu_height) // 2)
     menu_x = max(0, (width - menu_width) // 2)
@@ -42,8 +44,13 @@ def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
         menu_win.addstr(1, 2, title[: menu_width - 4], curses.color_pair(3) | curses.A_BOLD)
         menu_win.addstr(2, 2, hint[: menu_width - 4], curses.color_pair(6))
 
-        for i, name in enumerate(workspaces):
-            y = rows_top + i
+        visible_rows = max(1, menu_height - rows_top - 1)
+        top = max(0, min(cursor - visible_rows // 2, len(workspaces) - visible_rows))
+        for i, name in enumerate(
+            workspaces[top : top + visible_rows],
+            start=top,
+        ):
+            y = rows_top + i - top
             if y >= menu_height - 1:
                 break
             mark = "(*)" if i == cursor else "( )"
