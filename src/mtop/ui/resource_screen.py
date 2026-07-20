@@ -132,23 +132,37 @@ def _filter_jupyter(rows, query, running_only, queue):
     return result
 
 
-def _draw_tabs(stdscr, mode, width):
+def _draw_tabs(stdscr, mode, width, row):
+    """Draw the tab panel at ``row`` starting from the left edge.
+
+    Kept in sync with ``JobMonitor._draw_tabs`` so the panel does not jump
+    position when switching between the jobs and resource views. Only the
+    active tab is colored; the others are dimmed. Returns the x position
+    just after the last drawn tab.
+    """
     labels = [
         ("jobs", "1 Jobs"),
         ("nodes", "2 Nodes"),
         ("jupyter", "3 Jupyter"),
     ]
-    x = 0
+    x = 1
     for key, label in labels:
-        text = f" {label} "
+        if x >= width - 1:
+            break
+        text = f" {label} "[: max(0, width - 1 - x)]
+        if not text:
+            break
         attr = (
-            curses.color_pair(1)
+            curses.color_pair(1) | curses.A_BOLD
             if key == mode
-            else curses.color_pair(2) | curses.A_BOLD
+            else curses.color_pair(2) | curses.A_DIM
         )
-        if x + len(text) < width:
-            stdscr.addstr(0, x, text, attr)
-        x += len(text) + 1
+        try:
+            stdscr.addstr(row, x, text, attr)
+        except curses.error:
+            pass
+        x += len(text)
+    return x
 
 
 def _draw_nodes(stdscr, rows, selected, start_row, width, height):
@@ -522,16 +536,12 @@ def show_resource_screen(
     def draw_rows(rows, queue, pending):
         stdscr.erase()
         height, width = stdscr.getmaxyx()
-        try:
-            _draw_tabs(stdscr, mode, width)
-        except curses.error:
-            pass
 
         if snapshot is None:
             message = "Loading cluster data..." if pending else "No cluster data"
             try:
                 stdscr.addstr(
-                    2,
+                    0,
                     1,
                     message[: max(0, width - 2)],
                     curses.color_pair(6),
@@ -557,7 +567,7 @@ def show_resource_screen(
                 filter_text += " · stale/error"
             try:
                 stdscr.addstr(
-                    2,
+                    0,
                     0,
                     filter_text[: max(0, width - 1)],
                     curses.color_pair(6),
@@ -568,19 +578,24 @@ def show_resource_screen(
         selected[mode] = min(selected[mode], max(0, len(rows) - 1))
         footer = (
             "↑↓ select · Enter details · Tab/f filters · </> GPU sort · "
-            "/ search · r refresh · 1/2/3 views · Ctrl+C quit"
+            "/ search · r refresh · Ctrl+C quit"
         )
+        row = height - 1
         try:
             if mode == "nodes":
-                _draw_nodes(stdscr, rows, selected[mode], 4, width, height)
+                _draw_nodes(stdscr, rows, selected[mode], 2, width, height)
             else:
-                _draw_jupyter(stdscr, rows, selected[mode], 4, width, height)
-            stdscr.addstr(
-                height - 1,
-                0,
-                footer[: max(0, width - 1)],
-                curses.color_pair(6),
-            )
+                _draw_jupyter(stdscr, rows, selected[mode], 2, width, height)
+            # Tabs panel in the bottom-left corner, matching the jobs screen.
+            tabs_end = _draw_tabs(stdscr, mode, width, row)
+            hint_x = tabs_end + 2
+            if hint_x < width - 1:
+                stdscr.addstr(
+                    row,
+                    hint_x,
+                    footer[: max(0, width - 1 - hint_x)],
+                    curses.color_pair(6),
+                )
         except curses.error:
             pass
         stdscr.refresh()

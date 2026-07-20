@@ -473,13 +473,6 @@ class JobMonitor:
             )
             if height > 1:
                 self.stdscr.addstr(1, 0, "─" * max(0, width - 1), curses.color_pair(3))
-            if height > 2:
-                self.stdscr.addstr(
-                    2,
-                    1,
-                    " 1 Jobs  2 Nodes  3 Jupyter "[: max(0, width - 2)],
-                    curses.color_pair(1) | curses.A_BOLD,
-                )
             if self.jobs_error and height > 6:
                 error_text = f"API error: {self.jobs_error} (cached data)"
                 self.stdscr.addstr(
@@ -516,25 +509,72 @@ class JobMonitor:
             with self.screen_lock:
                 self._paint_header_line()
 
+    def _draw_tabs(self, row, active="jobs"):
+        """Draw the tab panel at ``row`` starting from the left edge.
+
+        Only the currently active tab is colored; the others are dimmed.
+        Returns the x position just after the last drawn tab.
+        """
+        _, width = self.stdscr.getmaxyx()
+        tabs = [("1 Jobs", "jobs"), ("2 Nodes", "nodes"), ("3 Jupyter", "jupyter")]
+        x = 1
+        for label, key in tabs:
+            if x >= width - 1:
+                break
+            if key == active:
+                attr = curses.color_pair(1) | curses.A_BOLD
+            else:
+                attr = curses.color_pair(2) | curses.A_DIM
+            text = f" {label} "[: max(0, width - 1 - x)]
+            if not text:
+                break
+            try:
+                self.stdscr.addstr(row, x, text, attr)
+            except curses.error:
+                pass
+            x += len(text)
+        return x
+
     def draw_footer(self):
-        """Draw the footer with GPU total and instructions."""
+        """Draw the footer: tabs on the bottom-left, statuses on the right."""
         height, width = self.stdscr.getmaxyx()
-        # total_gpus = sum(job["GPUs"] for job in self.jobs_data)
         status = self.filter_label()
         filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
+        status_text = f"[{status}]{filter_text}"
         esc_hint = "Esc: clear search" if self.search_query else "Ctrl+C: quit"
-        footer_text = (
-            f"[{status}]{filter_text} · Tab filters · / search · "
-            f"1 Jobs · 2/Q Nodes · 3 Jupyter · S setup · "
+        hints = (
+            f"Tab filters · / search · S setup · "
             f"</> GPU sort · ↑↓ select · N nodes · Enter · {esc_hint}"
         )
+        row = height - 1
+
+        # Tabs panel in the bottom-left corner.
+        tabs_end = self._draw_tabs(row)
+
+        # Statuses right-aligned on the same row.
+        status_x = max(tabs_end + 1, width - 1 - len(status_text))
         try:
-            self.stdscr.addstr(
-                height - 1,
-                0,
-                footer_text[: max(0, width - 1)],
-                curses.color_pair(6),
-            )
+            if status_x < width - 1:
+                self.stdscr.addstr(
+                    row,
+                    status_x,
+                    status_text[: max(0, width - 1 - status_x)],
+                    curses.color_pair(6),
+                )
+        except curses.error:
+            pass
+
+        # Hints fill the space between the tabs and the statuses.
+        hint_x = tabs_end + 2
+        hint_space = status_x - hint_x - 1
+        try:
+            if hint_space > 0:
+                self.stdscr.addstr(
+                    row,
+                    hint_x,
+                    hints[:hint_space],
+                    curses.color_pair(6),
+                )
         except curses.error:
             pass
 
