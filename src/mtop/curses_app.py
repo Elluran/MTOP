@@ -733,7 +733,9 @@ class JobMonitor:
     def run(self):
         """Main application loop."""
         curses.curs_set(0)  # Hide cursor
-        self.header_revealed = len(self.header_suffix)
+        # Type out the header suffix in parallel; the fetch/render loop starts
+        # immediately and is never blocked by the animation.
+        threading.Thread(target=self.animate_header, daemon=True).start()
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
 
