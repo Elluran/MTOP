@@ -7,16 +7,27 @@ from mtop.text_utils import wrap_text
 from mtop.config import config as cfg
 
 
+def normalize_logs(value):
+    if isinstance(value, str):
+        return value.splitlines() or [value]
+    if isinstance(value, list):
+        return [str(line) for line in value]
+    return json.dumps(value, ensure_ascii=False, indent=2).splitlines()
+
+
+def wrap_logs(lines, width):
+    wrapped_logs = []
+    for line in lines:
+        if line.strip() == "":
+            wrapped_logs.append("")
+        else:
+            wrapped_logs.extend(wrap_text(line, max(1, width - 2)))
+    return wrapped_logs
+
+
 def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
     paths = get_logs(job_name=job_name) if search_nfs else []
     logs_idx = 0
-
-    def normalize(value):
-        if isinstance(value, str):
-            return value.splitlines() or [value]
-        if isinstance(value, list):
-            return [str(line) for line in value]
-        return json.dumps(value, ensure_ascii=False, indent=2).splitlines()
 
     def load_nfs(idx):
         if not paths:
@@ -32,7 +43,7 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
     else:
         logs_path = ""
         try:
-            logs_content = normalize(
+            logs_content = normalize_logs(
                 get_job_logs(
                     job_name,
                     cfg.workspace_api_key,
@@ -48,20 +59,11 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
     stdscr.nodelay(False)
     stdscr.timeout(-1)
 
-    def wrap_log(lines, width):
-        wrapped_logs = []
-        for line in lines:
-            if line.strip() == "":
-                wrapped_logs.append("")
-            else:
-                wrapped_logs.extend(wrap_text(line, max(1, width - 2)))
-        return wrapped_logs
-
     while True:
         stdscr.erase()
         height, width = stdscr.getmaxyx()
         visible_lines = max(1, height - 4)
-        wrapped_logs = wrap_log(logs_content, width)
+        wrapped_logs = wrap_logs(logs_content, width)
         max_scroll = max(0, len(wrapped_logs) - visible_lines)
         scroll_pos = min(scroll_pos, max_scroll)
         header = "Job Logs · ↑↓ PgUp/PgDn Home/End · ←→ file · Esc close"
