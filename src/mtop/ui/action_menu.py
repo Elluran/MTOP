@@ -102,7 +102,7 @@ def show_action_menu(jobs_data, selected_job, stdscr):
     if height < 14 or width < 22:
         show_notification(stdscr, "Terminal is too small for job details")
         return
-    menu_width = max(20, min(88, width - 2))
+    menu_width = max(20, min(64, width - 2))
     content_width = max(1, menu_width - 4)
     options = [
         "Show logs",
@@ -129,7 +129,7 @@ def show_action_menu(jobs_data, selected_job, stdscr):
         r"     '---''(_/--'  `-'\_)",
     ]
     kitten_width = max(len(line) for line in kitten)
-    kitten_col = menu_width - kitten_width - 3
+    kitten_col = menu_width - kitten_width - 5
     show_kitten = kitten_col >= 28
 
     wrapped_name = wrap_text(job_name, menu_width - 4)
