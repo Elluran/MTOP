@@ -1,4 +1,5 @@
 import functools
+import logging
 import threading
 import time
 from functools import wraps
@@ -56,41 +57,56 @@ def cached_background_thread(blocking_first=False):
     """
 
     def decorator(func: Callable):
-        cache = {"value": None, "updating": False}
+        cache = {}
+        generation = 0
         lock = threading.Lock()
 
-        def update(*args, **kwargs):
+        def cache_key(args, kwargs):
+            return repr((args, tuple(sorted(kwargs.items()))))
+
+        def update(key, current_generation, args, kwargs):
             try:
                 result = func(*args, **kwargs)
+            except Exception:
+                logging.exception("background refresh failed in %s", func.__name__)
+            else:
                 with lock:
-                    cache["value"] = result
+                    if current_generation == generation and key in cache:
+                        cache[key]["value"] = result
             finally:
                 with lock:
-                    cache["updating"] = False
+                    if current_generation == generation and key in cache:
+                        cache[key]["updating"] = False
 
         @functools.wraps(func)
         def wrapper(*args, **kwargs) -> Any:
+            key = cache_key(args, kwargs)
             run_sync = False
             with lock:
-                if not cache["updating"]:
-                    cache["updating"] = True
-                    if blocking_first and cache["value"] is None:
+                entry = cache.setdefault(key, {"value": None, "updating": False})
+                current_generation = generation
+                if not entry["updating"]:
+                    entry["updating"] = True
+                    if blocking_first and entry["value"] is None:
                         run_sync = True
                     else:
                         threading.Thread(
-                            target=update, args=args, kwargs=kwargs, daemon=True
+                            target=update,
+                            args=(key, current_generation, args, kwargs),
+                            daemon=True,
                         ).start()
 
             if run_sync:
-                update(*args, **kwargs)
+                update(key, current_generation, args, kwargs)
 
             with lock:
-                return cache["value"]
+                return cache.get(key, {}).get("value")
 
         def reset():
+            nonlocal generation
             with lock:
-                cache["value"] = None
-                cache["updating"] = False
+                generation += 1
+                cache.clear()
 
         wrapper.reset_cache = reset
         return wrapper

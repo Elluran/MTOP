@@ -32,6 +32,7 @@ _running_updated_at = 0.0
 _pod_updated_at = 0.0
 _updating = False
 _pod_updating = False
+_generation = 0
 _lock = threading.Lock()
 
 
@@ -68,6 +69,22 @@ def reset_project_id_cache() -> None:
     global _project_id_cache
     with _lock:
         _project_id_cache = None
+
+
+def reset_monitoring_cache() -> None:
+    global _project_id_cache, _running_updated_at, _pod_updated_at
+    global _updating, _pod_updating, _generation
+    with _lock:
+        _generation += 1
+        _project_id_cache = None
+        _running_cache.clear()
+        _historical_cache.clear()
+        _historical_attempted.clear()
+        _pod_cache.clear()
+        _running_updated_at = 0.0
+        _pod_updated_at = 0.0
+        _updating = False
+        _pod_updating = False
 
 
 def _build_match_filter(
@@ -246,7 +263,9 @@ def _fetch_util_for_window_group(
 
 def _fetch_util_for_job(job_name: str, window: tuple[int, int]) -> float | None:
     start_ms, end_ms = window
-    match = _build_match_filter({"product_instance_name": job_name})
+    match = _build_match_filter(
+        extra_labels={"product_instance_name": job_name}
+    )
     series = fetch_export_metrics_series(match, start_ms, end_ms)
     if not series:
         return None
@@ -301,7 +320,7 @@ def _fetch_running_util(jobs: list) -> dict[str, float]:
     return util_by_job
 
 
-def _fetch_historical_util(jobs: list) -> None:
+def _fetch_historical_util(jobs: list, generation: int) -> None:
     job_windows: dict[str, tuple[int, int]] = {}
     for job in jobs:
         job_name = job.get("job_name")
@@ -319,7 +338,11 @@ def _fetch_historical_util(jobs: list) -> None:
         group_util = _fetch_util_for_window_group(group)
         util_by_job.update(group_util)
         if group_util:
-            _merge_util_updates(group_util, historical=True)
+            _merge_util_updates(
+                group_util,
+                historical=True,
+                generation=generation,
+            )
 
     missing = {
         job_name: window
@@ -345,14 +368,25 @@ def _fetch_historical_util(jobs: list) -> None:
                     util = None
                 if util is not None:
                     util_by_job[job_name] = util
-                    _merge_util_updates({job_name: util}, historical=True)
+                    _merge_util_updates(
+                        {job_name: util},
+                        historical=True,
+                        generation=generation,
+                    )
 
     with _lock:
-        _historical_attempted.update(job_windows.keys())
+        if generation == _generation:
+            _historical_attempted.update(job_windows.keys())
 
 
-def _merge_util_updates(updates: dict[str, float], historical: bool = False) -> None:
+def _merge_util_updates(
+    updates: dict[str, float],
+    historical: bool = False,
+    generation: int | None = None,
+) -> None:
     with _lock:
+        if generation is not None and generation != _generation:
+            return
         if historical:
             _historical_cache.update(updates)
         else:
@@ -361,15 +395,17 @@ def _merge_util_updates(updates: dict[str, float], historical: bool = False) -> 
             _running_updated_at = time.time()
 
 
-def _merge_pod_updates(updates: set[str]) -> None:
+def _merge_pod_updates(updates: set[str], generation: int) -> None:
     global _pod_updated_at
     with _lock:
+        if generation != _generation:
+            return
         _pod_cache.clear()
         _pod_cache.update(updates)
         _pod_updated_at = time.time()
 
 
-def _refresh_gpu_utilization(jobs: list) -> None:
+def _refresh_gpu_utilization(jobs: list, generation: int) -> None:
     global _updating
     try:
         running_jobs = [job for job in jobs if job.get("status") == "Running"]
@@ -380,22 +416,28 @@ def _refresh_gpu_utilization(jobs: list) -> None:
         ]
 
         running_util = _fetch_running_util(running_jobs)
-        _merge_util_updates(running_util, historical=False)
+        _merge_util_updates(
+            running_util,
+            historical=False,
+            generation=generation,
+        )
 
-        _fetch_historical_util(historical_jobs)
+        _fetch_historical_util(historical_jobs, generation)
     finally:
         with _lock:
-            _updating = False
+            if generation == _generation:
+                _updating = False
 
 
-def _refresh_pods() -> None:
+def _refresh_pods(generation: int) -> None:
     """Poll pod phases for Starting detection, independent of the util refresh."""
     global _pod_updating
     try:
-        _merge_pod_updates(_fetch_pending_starting())
+        _merge_pod_updates(_fetch_pending_starting(), generation)
     finally:
         with _lock:
-            _pod_updating = False
+            if generation == _generation:
+                _pod_updating = False
 
 
 def _schedule_refresh(jobs: list) -> None:
@@ -415,6 +457,7 @@ def _schedule_refresh(jobs: list) -> None:
 
         start_util = not _updating and (needs_running_refresh or needs_historical)
         start_pod = not _pod_updating and needs_pod_refresh
+        generation = _generation
         if start_util:
             _updating = True
         if start_pod:
@@ -422,10 +465,16 @@ def _schedule_refresh(jobs: list) -> None:
 
     if start_util:
         threading.Thread(
-            target=_refresh_gpu_utilization, args=(jobs,), daemon=True
+            target=_refresh_gpu_utilization,
+            args=(jobs, generation),
+            daemon=True,
         ).start()
     if start_pod:
-        threading.Thread(target=_refresh_pods, daemon=True).start()
+        threading.Thread(
+            target=_refresh_pods,
+            args=(generation,),
+            daemon=True,
+        ).start()
 
 
 def get_job_gpu_utilization(jobs: list) -> dict[str, float]:

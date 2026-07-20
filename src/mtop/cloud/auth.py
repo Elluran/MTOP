@@ -1,12 +1,13 @@
 import os
 import time
 import json
+from pathlib import Path
 
 import requests
 
 from mtop.config import config as cfg
 
-TOKEN_FILE = "token.json"
+TOKEN_FILE = Path(cfg.script_dir) / "token.json"
 
 
 def auth():
@@ -29,17 +30,21 @@ def auth():
     headers = {"Content-Type": "application/json"}
 
     try:
-        response = requests.post(url, json=payload, headers=headers)
+        response = requests.post(url, json=payload, headers=headers, timeout=30)
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
         if response.status_code == 200:
-            return response.json()
+            return data
         elif response.status_code in [401, 429, 500]:
             return {
-                "error_code": response.json().get("error_code"),
-                "error_message": response.json().get("error_message"),
+                "error_code": data.get("error_code"),
+                "error_message": data.get("error_message"),
                 "status_code": response.status_code,
             }
         elif response.status_code == 422:
-            return {"detail": response.json().get("detail"), "status_code": 422}
+            return {"detail": data.get("detail"), "status_code": 422}
         else:
             return {
                 "error_code": -1,
@@ -64,7 +69,7 @@ def get_token():
 
     # If token is missing or expired
     response = auth()
-    if response["status"] == "ok" and "token" in response:
+    if response.get("status") == "ok" and "token" in response:
         access_token = response["token"]["access_token"]
         expires_in = response["token"]["expires_in"]
         expires_at = time.time() + expires_in
@@ -76,5 +81,6 @@ def get_token():
         return access_token
     else:
         raise Exception(
-            f"Authentication failed: {response.get('error_message', 'Unknown error')}"
+            "Authentication failed: "
+            f"{response.get('error_message') or response.get('detail') or 'Unknown error'}"
         )

@@ -27,17 +27,21 @@ def get_allocations(access_token: str, api_key: str, workspace_id: str):
     }
 
     try:
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=30)
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
         if response.status_code == 200:
-            return response.json()  # Expected to be a list of allocations
+            return data
         elif response.status_code in [401, 429]:
             return {
-                "error_code": response.json().get("error_code"),
-                "error_message": response.json().get("error_message"),
+                "error_code": data.get("error_code"),
+                "error_message": data.get("error_message"),
                 "status_code": response.status_code,
             }
         elif response.status_code == 422:
-            return {"detail": response.json().get("detail"), "status_code": 422}
+            return {"detail": data.get("detail"), "status_code": 422}
         else:
             return {
                 "error_code": -1,
@@ -131,7 +135,7 @@ def get_allocation_status():
     }
 
     try:
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=30)
         if response.status_code == 200:
             return response.json()
         else:

@@ -3,7 +3,6 @@
 import curses
 import os
 import random
-import signal
 import sys
 import threading
 import time
@@ -11,12 +10,19 @@ import logging
 
 from mtop.cloud import allocations
 from mtop.cloud import nodes
-from mtop.cloud.jobs import list_jobs, JOB_STATUSES, jobs_from_list_response
+from mtop.cloud.jobs import (
+    JOB_STATUSES,
+    enrich_job_priorities,
+    get_job_nodes,
+    jobs_from_list_response,
+    list_jobs,
+    reset_priority_cache,
+)
 from mtop.cloud.monitoring import (
     apply_display_status,
     get_job_gpu_utilization,
     is_gpu_util_loading,
-    reset_project_id_cache,
+    reset_monitoring_cache,
 )
 
 from .config import CREDS_MISSING_MSG, config as cfg
@@ -26,7 +32,7 @@ from mtop.ui.notifications import show_notification
 from mtop.ui.action_menu import show_action_menu
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.workspace_menu import show_workspace_menu
-from mtop.ui.free_nodes_screen import show_free_nodes_screen
+from mtop.ui.resource_screen import show_resource_screen
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -64,7 +70,6 @@ class JobMonitor:
         self.prev_selected = -1
         self.scroll_offset = 0
         setup_colors()
-        self.setup_signal_handlers()
         self.search_query = ""
         self.status_options = [s for s in JOB_STATUSES if s != "ALL"]
         self.selected_statuses = self.load_selected_statuses()
@@ -77,11 +82,24 @@ class JobMonitor:
         self.allocation_name = None
         self.all_jobs_data = []
         self.jobs_error = None
+        self.expanded_job_names = set()
+        self.job_nodes_cache = {}
+        self.job_nodes_lock = threading.Lock()
+        self.sort_gpu_desc = True
         # Occupancy of the configured queue (cfg.queue_name) on its own nodes;
         # refreshed from the rate-limited /nodes endpoint in the background.
         self.queue_occupancy = None
+        self.gpu_total = 0
+        self.gpu_used = 0
         self.height, self.width = stdscr.getmaxyx()
-        self.jobs_window = curses.newwin(self.height - 8, self.width, 7, 0)
+        jobs_height = max(1, self.height - 8)
+        jobs_y = 7 if self.height > 8 else 0
+        self.jobs_window = curses.newwin(
+            jobs_height,
+            max(1, self.width),
+            jobs_y,
+            0,
+        )
         # Static prefix stays put; only the suffix is typed out on startup.
         # The reveal counter is advanced by a background thread so the typing
         # animation runs in parallel with the (potentially blocking) job fetch
@@ -92,8 +110,8 @@ class JobMonitor:
         self.screen_lock = threading.Lock()
 
     def resize_jobs_window(self):
-        self.jobs_window.resize(max(0, self.height - 8), self.width)
-        self.jobs_window.mvwin(7, 0)
+        self.jobs_window.resize(max(1, self.height - 8), max(1, self.width))
+        self.jobs_window.mvwin(7 if self.height > 8 else 0, 0)
         self.jobs_window.erase()
 
     def apply_filter(self, jobs, query):
@@ -109,12 +127,14 @@ class JobMonitor:
             desc = str(job.get("job_desc", "")).lower()
             status = str(job.get("display_status", job.get("status", ""))).lower()
             instance = str(job.get("instance_type", "")).lower()
+            queue = str(job.get("queue_name", "")).lower()
 
             if (
                 query in name
                 or query in desc
                 or query in status
                 or query in instance
+                or query in queue
             ):
                 filtered.append(job)
         return filtered
@@ -165,7 +185,15 @@ class JobMonitor:
         return [
             job
             for job in jobs
-            if job.get("display_status", job.get("status")) in selected_statuses
+            if (
+                job.get("display_status", job.get("status"))
+                in selected_statuses
+                or (
+                    "InQueue" in selected_statuses
+                    and job.get("in_queue", False)
+                    and job.get("display_status", job.get("status")) == "Pending"
+                )
+            )
         ]
 
     def filter_by_queue(self, jobs):
@@ -191,7 +219,11 @@ class JobMonitor:
 
     def open_filter_menu(self):
         """Open the status/queue/allocation filter modal and persist changes."""
-        allocs = allocations.allocations_for_workspace()
+        try:
+            allocs = allocations.allocations_for_workspace()
+        except Exception as exc:
+            allocs = []
+            show_notification(self.stdscr, f"Failed to load allocations: {exc}")
         alloc_by_name = {a.get("name"): a for a in allocs if a.get("name")}
         alloc_names = list(alloc_by_name.keys())
         current_alloc = next(
@@ -208,11 +240,37 @@ class JobMonitor:
         if current_alloc:
             selected.add((2, current_alloc))
 
-        result = show_filter_menu(self.stdscr, sections, selected, radio_sections={2})
+        def apply_live_filter(selection):
+            self.selected_statuses = {
+                item for (section, item) in selection if section == 0
+            }
+            visible = {item for (section, item) in selection if section == 1}
+            self.hidden_queues = {
+                queue for queue in self.known_queues if queue not in visible
+            }
+            jobs = self.filter_by_status(
+                self.all_jobs_data,
+                self.selected_statuses,
+            )
+            jobs = self.filter_by_queue(jobs)
+            self.jobs_data = self.sort_jobs(
+                self.apply_filter(jobs, self.search_query)
+            )
+            self.selected_job = min(
+                self.selected_job,
+                max(0, len(self.jobs_data) - 1),
+            )
+            self.draw_main_screen(flush=False)
 
-        self.selected_statuses = {item for (sec, item) in result if sec == 0}
-        visible = {item for (sec, item) in result if sec == 1}
-        self.hidden_queues = {q for q in self.known_queues if q not in visible}
+        result = show_filter_menu(
+            self.stdscr,
+            sections,
+            selected,
+            radio_sections={2},
+            on_change=apply_live_filter,
+        )
+        apply_live_filter(result)
+        # Allocation applies only on close: it resets caches and is not live.
 
         saved = {
             "statuses": self.ordered_statuses(),
@@ -222,67 +280,167 @@ class JobMonitor:
         chosen_alloc = next((item for (sec, item) in result if sec == 2), None)
         chosen = alloc_by_name.get(chosen_alloc)
         if chosen and chosen.get("id") != cfg.allocation_id:
+            change_scope = True
             saved["allocation_id"] = chosen["id"]
             # Jobs are scoped by region + allocation name, so follow the
             # allocation's region too (allocations may live in SR006/SR008/...).
             if chosen.get("region_key"):
                 saved["region"] = chosen["region_key"]
-            self.allocation_name = chosen_alloc
-            self._reset_scope_caches()
+            try:
+                queue_names = nodes.queues_with_nodes(chosen["id"])
+            except Exception:
+                queue_names = []
+            current_queue = getattr(cfg, "queue_name", None)
+            if not queue_names:
+                change_scope = False
+                show_notification(self.stdscr, "No queues available for allocation")
+            elif current_queue not in queue_names:
+                chosen_queue = show_workspace_menu(
+                    self.stdscr,
+                    queue_names,
+                    title="Select a queue",
+                )
+                if chosen_queue:
+                    saved["queue_name"] = chosen_queue
+                else:
+                    change_scope = False
+            if change_scope:
+                self.allocation_name = chosen_alloc
+                self._reset_scope_caches()
+            else:
+                saved.pop("allocation_id", None)
+                saved.pop("region", None)
 
         cfg.save(**saved)
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(200)
 
     def _reset_scope_caches(self):
         """Drop cached job/allocation/queue data after scope changes."""
         reset_cached(list_jobs)
+        reset_cached(allocations.list_allocations)
         allocations.reset_allocation_status_cache()
         nodes.reset_queue_occupancy_cache()
-        reset_project_id_cache()
+        reset_priority_cache()
+        reset_monitoring_cache()
         self.all_jobs_data = []
         self.gpu_total = 0
         self.gpu_used = 0
         self.queue_occupancy = None
         self.known_queues = []
+        self.expanded_job_names.clear()
+        with self.job_nodes_lock:
+            self.job_nodes_cache.clear()
 
     def open_setup_menu(self):
         """Re-run workspace, allocation and queue selection."""
-        if not _prompt_setup_reconfigure(self.stdscr):
-            self.stdscr.nodelay(True)
+        setup_colors()
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(-1)
+        try:
+            self.stdscr.erase()
+            self.stdscr.refresh()
+        except curses.error:
+            pass
+        try:
+            configured = _prompt_setup_reconfigure(self.stdscr)
+        except Exception as exc:
+            configured = False
+            show_notification(self.stdscr, f"Setup failed: {exc}")
+        if not configured:
+            self.stdscr.nodelay(False)
             self.stdscr.timeout(200)
             self.draw_main_screen()
             return
 
         self._reset_scope_caches()
-        self.allocation_name = self.current_allocation_name(block=True)
-        self.stdscr.nodelay(True)
+        try:
+            self.allocation_name = self.current_allocation_name(block=True)
+        except Exception as exc:
+            self.allocation_name = None
+            self.jobs_error = str(exc)
+        self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
         self.draw_main_screen()
 
-    def open_free_nodes_report(self):
-        """Open the scrollable free-nodes report for the configured queue.
-
-        The node data is fetched once, when the screen is opened.
-        """
-        show_free_nodes_screen(
-            self.stdscr,
-            getattr(cfg, "queue_name", None),
-            shared_queue_name=getattr(cfg, "shared_queue", "shared"),
-            allocation_name=self.allocation_name,
+    def sort_jobs(self, jobs):
+        reverse = self.sort_gpu_desc
+        return sorted(
+            jobs,
+            key=lambda job: (
+                int(job.get("gpu_count") or 0),
+                job.get("job_name") or "",
+            ),
+            reverse=reverse,
         )
-        self.stdscr.nodelay(True)
+
+    def open_resource_view(self, mode):
+        allowed_queues = set(self.visible_queues())
+        if not self.known_queues and getattr(cfg, "queue_name", None):
+            allowed_queues.add(cfg.queue_name)
+        job_labels = {
+            job.get("job_name"): job.get("job_desc") or job.get("job_name")
+            for job in self.all_jobs_data
+            if job.get("job_name")
+        }
+        result = show_resource_screen(
+            self.stdscr,
+            mode,
+            self.allocation_name,
+            allowed_queues,
+            job_labels,
+        )
+        self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
         self.draw_main_screen()
+        return result
 
-    def api_status_filter(self, selected_statuses):
-        if set(self.status_options).issubset(selected_statuses):
-            return []
-        api_statuses = set()
-        for status in selected_statuses:
-            if status in ("Pending", "Starting"):
-                api_statuses.add("Pending")
-            else:
-                api_statuses.add(status)
-        return list(api_statuses)
+    def toggle_job_nodes(self):
+        if not self.jobs_data:
+            return
+        job_name = self.jobs_data[self.selected_job].get("job_name")
+        if not job_name:
+            return
+        if job_name in self.expanded_job_names:
+            self.expanded_job_names.discard(job_name)
+            return
+        self.expanded_job_names.add(job_name)
+        now = time.time()
+        with self.job_nodes_lock:
+            cached = self.job_nodes_cache.get(job_name)
+            if cached and now - cached.get("updated_at", 0) < 30:
+                return
+            self.job_nodes_cache[job_name] = {
+                "loading": True,
+                "nodes": [],
+                "error": None,
+                "updated_at": 0,
+            }
+
+        def load():
+            try:
+                node_names = get_job_nodes(
+                    job_name,
+                    cfg.workspace_api_key,
+                    cfg.workspace_id,
+                )
+                result = {
+                    "loading": False,
+                    "nodes": node_names,
+                    "error": None,
+                    "updated_at": time.time(),
+                }
+            except Exception as exc:
+                result = {
+                    "loading": False,
+                    "nodes": [],
+                    "error": str(exc),
+                    "updated_at": time.time(),
+                }
+            with self.job_nodes_lock:
+                self.job_nodes_cache[job_name] = result
+
+        threading.Thread(target=load, daemon=True).start()
 
     def enrich_jobs_with_gpu_util(self, jobs, util_by_job):
         if not util_by_job:
@@ -297,14 +455,6 @@ class JobMonitor:
                 and job_name not in util_by_job
             )
 
-    def setup_signal_handlers(self):
-        """Setup signal handlers for Ctrl+C."""
-
-        def signal_handler(signum, frame):
-            sys.exit(0)
-
-        signal.signal(signal.SIGINT, signal_handler)
-
     def draw_header(self):
         """Draw the application header.
 
@@ -314,12 +464,32 @@ class JobMonitor:
         """
         height, width = self.stdscr.getmaxyx()
         header = self.header_prefix + self.header_suffix[: self.header_revealed]
-        self.stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD)
-        # self.stdscr.addstr(1, 0, "="*min(len(header), width-1), curses.color_pair(3))
-        self.stdscr.addstr(1, 0, "─" * width, curses.color_pair(3))
-        if self.jobs_error:
-            error_text = f"API error: {self.jobs_error} (showing cached jobs, retrying...)"
-            self.stdscr.addstr(2, 0, error_text[: width - 1], curses.color_pair(5))
+        try:
+            self.stdscr.addstr(
+                0,
+                0,
+                header[: max(0, width - 1)],
+                curses.color_pair(3) | curses.A_BOLD,
+            )
+            if height > 1:
+                self.stdscr.addstr(1, 0, "─" * max(0, width - 1), curses.color_pair(3))
+            if height > 2:
+                self.stdscr.addstr(
+                    2,
+                    1,
+                    " 1 Jobs  2 Nodes  3 Jupyter "[: max(0, width - 2)],
+                    curses.color_pair(1) | curses.A_BOLD,
+                )
+            if self.jobs_error and height > 6:
+                error_text = f"API error: {self.jobs_error} (cached data)"
+                self.stdscr.addstr(
+                    6,
+                    0,
+                    error_text[: max(0, width - 1)],
+                    curses.color_pair(5),
+                )
+        except curses.error:
+            pass
 
     def _paint_header_line(self):
         """Repaint just the header row (row 0). Caller must hold screen_lock."""
@@ -352,32 +522,75 @@ class JobMonitor:
         # total_gpus = sum(job["GPUs"] for job in self.jobs_data)
         status = self.filter_label()
         filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
-        esc_hint = "ESC: Clear filter" if self.search_query else "ESC/Ctrl+C: Quit"
-        footer_text = f"[{status}]{filter_text} TAB: Filters | /: Search | Q: Nodes | S: Setup | ↑↓: Navigate | ENTER: Select | {esc_hint}"
-        self.stdscr.addstr(
-            height - 1, 0, footer_text[: width - 2], curses.color_pair(6)
+        esc_hint = "Esc: clear search" if self.search_query else "Ctrl+C: quit"
+        footer_text = (
+            f"[{status}]{filter_text} · Tab filters · / search · "
+            f"1 Jobs · 2/Q Nodes · 3 Jupyter · S setup · "
+            f"</> GPU sort · ↑↓ select · N nodes · Enter · {esc_hint}"
         )
+        try:
+            self.stdscr.addstr(
+                height - 1,
+                0,
+                footer_text[: max(0, width - 1)],
+                curses.color_pair(6),
+            )
+        except curses.error:
+            pass
 
     @staticmethod
     def _usage_text(used, total):
-        total = max(1, total)
-        used = min(used, total)
+        total = max(0, total)
+        used = min(max(0, used), total) if total else 0
         return f"{used} / {total} GPUs Used"
 
-    def _draw_gpu_bar(self, bar_y, label, label_w, used, total, bar_width, bar_color):
+    def _draw_gpu_bar(
+        self,
+        bar_y,
+        label,
+        label_w,
+        used,
+        total,
+        bar_width,
+        bar_color,
+        suffix="",
+    ):
         """Draw one aligned GPU bar: <label padded> <bar> <usage text>."""
-        total = max(1, total)
-        used = min(used, total)
-        usage_text = self._usage_text(used, total)
-        used_bar_len = int(bar_width * used / total)
+        display_total = max(0, total)
+        used = min(max(0, used), display_total) if display_total else 0
+        usage_text = self._usage_text(used, display_total) + suffix
+        denominator = max(1, display_total)
+        used_bar_len = int(bar_width * used / denominator)
         bar_str = "█" * used_bar_len + "░" * (bar_width - used_bar_len)
 
+        if bar_width < 1:
+            _, width = self.stdscr.getmaxyx()
+            text = f"{label} {usage_text}"
+            try:
+                self.stdscr.addstr(
+                    bar_y,
+                    1,
+                    text[: max(0, width - 2)],
+                    curses.color_pair(2),
+                )
+            except curses.error:
+                pass
+            return
+
         cur_x = 1
-        self.stdscr.addstr(bar_y, cur_x, label.ljust(label_w), curses.color_pair(2))
-        cur_x += label_w + 1
-        self.stdscr.addstr(bar_y, cur_x, bar_str[:bar_width], bar_color)
-        cur_x += len(bar_str[:bar_width]) + 1
-        self.stdscr.addstr(bar_y, cur_x, usage_text, curses.color_pair(2))
+        try:
+            self.stdscr.addstr(
+                bar_y,
+                cur_x,
+                label.ljust(label_w),
+                curses.color_pair(2),
+            )
+            cur_x += label_w + 1
+            self.stdscr.addstr(bar_y, cur_x, bar_str[:bar_width], bar_color)
+            cur_x += len(bar_str[:bar_width]) + 1
+            self.stdscr.addstr(bar_y, cur_x, usage_text, curses.color_pair(2))
+        except curses.error:
+            pass
 
     def draw_gpu_usage(self):
         """Draw the allocation GPU bar and, below it, the queue occupancy bar.
@@ -387,6 +600,8 @@ class JobMonitor:
         no queue is configured.
         """
         height, width = self.stdscr.getmaxyx()
+        if height < 7 or width < 20:
+            return
         alloc_label = self.allocation_name or "allocation"
         queue_name = getattr(cfg, "queue_name", None)
         queue_label = f"{queue_name} (queue)" if queue_name else None
@@ -399,7 +614,15 @@ class JobMonitor:
         if self.gpu_total:
             usage_w = max(usage_w, len(self._usage_text(self.gpu_used, self.gpu_total)))
         if occ:
-            usage_w = max(usage_w, len(self._usage_text(occ["used"], occ["total"])))
+            queue_usage = self._usage_text(occ["used"], occ["total"])
+            breakdown = [
+                f"jobs {occ.get('jobs_used', 0)}",
+                f"jupyter {occ.get('jupyter_used', 0)}",
+            ]
+            if occ.get("reclaimable"):
+                breakdown.append(f"shared {occ['reclaimable']}")
+            queue_usage += f" ({', '.join(breakdown)})"
+            usage_w = max(usage_w, len(queue_usage))
         bar_width = max(0, min(width - 4 - label_w - usage_w, 80))
 
         dots = "." * (int(time.time() * 1.2) % 4)
@@ -420,42 +643,56 @@ class JobMonitor:
             self._draw_gpu_bar(
                 5, queue_label, label_w, occ["used"], occ["total"],
                 bar_width, curses.color_pair(7),
+                f" ({', '.join(breakdown)})",
             )
         else:
             text = f"Fetching {queue_name} queue usage"
             self.stdscr.addstr(5, 1, (text + dots)[: width - 2], curses.color_pair(2))
 
-    def draw_main_screen(self):
+    def draw_main_screen(self, flush=True):
         """Draw the main screen with job list."""
         with self.screen_lock:
             self.stdscr.erase()
             self.jobs_window.erase()
             self.draw_header()
             self.draw_gpu_usage()
+            with self.job_nodes_lock:
+                node_states = {
+                    job_name: dict(self.job_nodes_cache.get(job_name, {}))
+                    for job_name in self.expanded_job_names
+                }
             draw_job_list(
                 self.jobs_window,
                 self.jobs_data,
                 self.selected_job,
                 self.prev_selected,
                 self.scroll_offset,
+                self.expanded_job_names,
+                node_states,
             )
             self.draw_footer()
 
             self.stdscr.noutrefresh()
             self.jobs_window.noutrefresh()
-            # self.stdscr.refresh()
-            curses.doupdate()
-            # self.jobs_window.refresh()
+            if flush:
+                curses.doupdate()
 
     def handle_search(self):
         """Handle search input."""
         curses.curs_set(1)  # Show cursor
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(-1)
 
         query = self.search_query
 
         while True:
             # Live update
-            self.jobs_data = self.apply_filter(self.all_jobs_data, query)
+            visible = self.filter_by_status(
+                self.all_jobs_data,
+                self.selected_statuses,
+            )
+            visible = self.filter_by_queue(visible)
+            self.jobs_data = self.sort_jobs(self.apply_filter(visible, query))
             if self.selected_job >= len(self.jobs_data):
                 self.selected_job = max(0, len(self.jobs_data) - 1)
             self.draw_main_screen()
@@ -475,6 +712,8 @@ class JobMonitor:
             elif key == 27:  # ESC
                 # Cancel search change
                 break
+            elif key == 3:
+                break
             elif key in [curses.KEY_BACKSPACE, 127, 8]:
                 if len(query) > 0:
                     query = query[:-1]
@@ -482,17 +721,20 @@ class JobMonitor:
                 query += chr(key)
 
         curses.curs_set(0)  # Hide cursor
-        self.jobs_data = self.apply_filter(self.all_jobs_data, self.search_query)
+        self.stdscr.timeout(200)
+        visible = self.filter_by_status(self.all_jobs_data, self.selected_statuses)
+        visible = self.filter_by_queue(visible)
+        self.jobs_data = self.sort_jobs(
+            self.apply_filter(visible, self.search_query)
+        )
         if self.selected_job >= len(self.jobs_data):
             self.selected_job = max(0, len(self.jobs_data) - 1)
 
     def run(self):
         """Main application loop."""
         curses.curs_set(0)  # Hide cursor
-        # Type out the header in parallel; the fetch/render loop starts
-        # immediately and is never blocked by the animation.
-        threading.Thread(target=self.animate_header, daemon=True).start()
-        self.stdscr.nodelay(True)  # non-blocking input
+        self.header_revealed = len(self.header_suffix)
+        self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
 
         # Resolve the current allocation up front so the very first job fetch
@@ -500,17 +742,17 @@ class JobMonitor:
         self.allocation_name = self.current_allocation_name(block=True)
 
         while True:
-            status = self.api_status_filter(self.selected_statuses)
-
-            response = list_jobs(
-                api_key=cfg.workspace_api_key,
-                workspace_id=cfg.workspace_id,
-                region=cfg.region,
-                allocation_name=self.allocation_name,
-                status=status,
-            )
-            # The fetch runs in a background thread; None means the first
-            # refresh hasn't landed yet, so keep whatever we already have.
+            try:
+                response = list_jobs(
+                    api_key=cfg.workspace_api_key,
+                    workspace_id=cfg.workspace_id,
+                    region=cfg.region,
+                    allocation_name=self.allocation_name,
+                    status=[],
+                )
+            except Exception as exc:
+                response = None
+                self.jobs_error = str(exc)
             if response is not None:
                 jobs, error = jobs_from_list_response(response)
                 if error:
@@ -519,35 +761,49 @@ class JobMonitor:
                     self.jobs_error = None
                     self.all_jobs_data = jobs
 
-            gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
-            self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)
+            try:
+                gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
+                self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)
+            except Exception as exc:
+                logging.warning("monitoring refresh failed: %s", exc)
+            enrich_job_priorities(self.all_jobs_data)
             apply_display_status(self.all_jobs_data)
             self.update_known_queues(self.all_jobs_data)
-            self.all_jobs_data = self.filter_by_status(
-                self.all_jobs_data, self.selected_statuses
+            visible_jobs = self.filter_by_status(
+                self.all_jobs_data,
+                self.selected_statuses,
             )
-            self.all_jobs_data = self.filter_by_queue(self.all_jobs_data)
-
-            self.jobs_data = self.apply_filter(self.all_jobs_data, self.search_query)
+            visible_jobs = self.filter_by_queue(visible_jobs)
+            self.jobs_data = self.sort_jobs(
+                self.apply_filter(visible_jobs, self.search_query)
+            )
 
             # Adjust selected_job if out of bounds
             if self.selected_job >= len(self.jobs_data):
                 self.selected_job = max(0, len(self.jobs_data) - 1)
 
             if self.allocation_name is None:
-                self.allocation_name = self.current_allocation_name(block=True)
+                try:
+                    self.allocation_name = self.current_allocation_name(block=True)
+                except Exception as exc:
+                    self.jobs_error = str(exc)
 
-            alloc_status = allocations.get_allocation_status()
-            if alloc_status:
-                gpu = alloc_status["gpu"]
-                self.gpu_total = int(gpu["all"])
-                self.gpu_used = int(gpu["current"])
-            else:
-                self.gpu_total = 0
-                self.gpu_used = 0
+            try:
+                alloc_status = allocations.get_allocation_status()
+                gpu = (alloc_status or {}).get("gpu") or {}
+                if "all" in gpu and "current" in gpu:
+                    self.gpu_total = int(gpu["all"])
+                    self.gpu_used = int(gpu["current"])
+            except (TypeError, ValueError) as exc:
+                logging.warning("invalid allocation status: %s", exc)
 
             if getattr(cfg, "queue_name", None):
-                self.queue_occupancy = nodes.get_queue_occupancy()
+                try:
+                    occupancy = nodes.get_queue_occupancy()
+                    if occupancy is not None:
+                        self.queue_occupancy = occupancy
+                except Exception as exc:
+                    logging.warning("queue occupancy refresh failed: %s", exc)
 
             self.draw_main_screen()
 
@@ -556,8 +812,6 @@ class JobMonitor:
             if key == 27:
                 if self.search_query:
                     self.search_query = ""
-                else:
-                    break
             elif key == 3:  # Ctrl+C
                 break
             elif key == curses.KEY_UP and self.selected_job > 0:
@@ -566,16 +820,30 @@ class JobMonitor:
             elif key == curses.KEY_DOWN and self.selected_job < len(self.jobs_data) - 1:
                 self.prev_selected = self.selected_job
                 self.selected_job += 1
-            elif key == ord("\n") or key == curses.KEY_ENTER:
+            elif key in (ord("\n"), curses.KEY_ENTER) and self.jobs_data:
                 show_action_menu(self.jobs_data, self.selected_job, self.stdscr)
+                self.stdscr.nodelay(False)
+                self.stdscr.timeout(200)
+            elif key in (ord("n"), ord("N")):
+                self.toggle_job_nodes()
+            elif key == ord("<"):
+                self.sort_gpu_desc = False
+            elif key == ord(">"):
+                self.sort_gpu_desc = True
             elif key == ord("/"):
                 self.handle_search()
-            elif key in (ord("q"), ord("Q")):
-                self.open_free_nodes_report()
+            elif key in (ord("2"), ord("Q")):
+                if self.open_resource_view("nodes") == "quit":
+                    break
+            elif key == ord("3"):
+                if self.open_resource_view("jupyter") == "quit":
+                    break
             elif key in (ord("s"), ord("S")):
                 self.open_setup_menu()
             elif key == ord("\t"):
                 self.open_filter_menu()
+                self.stdscr.nodelay(False)
+                self.stdscr.timeout(200)
             elif key == curses.KEY_RESIZE:
                 self.height, self.width = self.stdscr.getmaxyx()
                 self.resize_jobs_window()
@@ -640,14 +908,27 @@ def _prompt_setup_reconfigure(stdscr):
     All three prompts are always shown. Choices are persisted only after the
     queue step succeeds; Esc/Ctrl+C at any step aborts without changing config.
     """
+    setup_colors()
+    stdscr.nodelay(False)
+    stdscr.timeout(-1)
+
     chosen = show_workspace_menu(stdscr, WORKSPACES)
     if not chosen:
         return False
     saved = {"region": chosen}
+    previous_region = cfg.region
+    cfg.region = chosen
 
-    allocs = allocations.allocations_for_workspace()
+    try:
+        reset_cached(allocations.list_allocations)
+        allocs = allocations.allocations_for_workspace()
+    except Exception as exc:
+        cfg.region = previous_region
+        show_notification(stdscr, f"Failed to load allocations: {exc}")
+        return False
     alloc_names = sorted(a.get("name") for a in allocs if a.get("name"))
     if not alloc_names:
+        cfg.region = previous_region
         show_notification(
             stdscr,
             "No allocations available for this workspace.",
@@ -657,17 +938,22 @@ def _prompt_setup_reconfigure(stdscr):
         stdscr, alloc_names, title="Select an allocation"
     )
     if not chosen_name:
+        cfg.region = previous_region
         return False
     chosen_alloc = next(a for a in allocs if a.get("name") == chosen_name)
     saved["allocation_id"] = chosen_alloc["id"]
     if chosen_alloc.get("region_key"):
         saved["region"] = chosen_alloc["region_key"]
+        cfg.region = chosen_alloc["region_key"]
 
     try:
         queue_names = nodes.queues_with_nodes(chosen_alloc["id"])
-    except Exception:
-        queue_names = []
+    except Exception as exc:
+        cfg.region = previous_region
+        show_notification(stdscr, f"Failed to load queues: {exc}")
+        return False
     if not queue_names:
+        cfg.region = previous_region
         show_notification(
             stdscr,
             "No queues with nodes available for this allocation.",
@@ -677,6 +963,7 @@ def _prompt_setup_reconfigure(stdscr):
         stdscr, queue_names, title="Select a queue"
     )
     if not chosen_queue:
+        cfg.region = previous_region
         return False
     saved["queue_name"] = chosen_queue
 
@@ -705,6 +992,10 @@ def main_wrapper():
     except KeyboardInterrupt:
         print("\nExiting...")
         sys.exit(0)
+    except Exception as exc:
+        logging.exception("fatal error")
+        print(f"MTOP error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

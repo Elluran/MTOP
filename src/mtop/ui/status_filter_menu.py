@@ -1,7 +1,13 @@
 import curses
 
 
-def show_filter_menu(stdscr, sections, selected, radio_sections=None):
+def show_filter_menu(
+    stdscr,
+    sections,
+    selected,
+    radio_sections=None,
+    on_change=None,
+):
     """Show a modal checkbox menu grouped into labelled sections.
 
     Args:
@@ -14,12 +20,14 @@ def show_filter_menu(stdscr, sections, selected, radio_sections=None):
             single-select (radio) groups. In such a section exactly one item
             is selected at a time: choosing an item deselects the others, and
             the "toggle all" shortcut ignores it.
+        on_change (callable, optional): Called with the updated selection
+            after every change while the menu remains open.
 
     Controls:
         ↑/↓    Move between items
-        Enter  Toggle the highlighted item (single-select in radio sections)
+        Enter  Toggle the highlighted item
         a      Toggle all on / all off (checkbox sections only)
-        Esc    Close the menu (keeps the current selection)
+        Esc    Close the menu
 
     Returns:
         set: The updated set of ``(section_index, item)`` tuples.
@@ -61,12 +69,14 @@ def show_filter_menu(stdscr, sections, selected, radio_sections=None):
             return "  (none)"
         return ""
 
-    hint = "Enter: toggle  a: all  Esc: close"
+    hint = "Enter: select  a: all  Esc: close"
     content_widths = [len(label_for(r)) for r in rows] + [len(hint), len("Filter")]
     menu_width = min(max(max(content_widths) + 4, 32), max(10, stdscr.getmaxyx()[1] - 2))
     menu_height = len(rows) + 5
 
     height, width = stdscr.getmaxyx()
+    if height < 6 or width < 20:
+        return selected
     menu_height = min(menu_height, height)
     menu_y = max(0, (height - menu_height) // 2)
     menu_x = max(0, (width - menu_width) // 2)
@@ -81,12 +91,29 @@ def show_filter_menu(stdscr, sections, selected, radio_sections=None):
     def all_selected():
         return toggle_keys and toggle_keys.issubset(selected)
 
+    def toggle_current():
+        nonlocal selected
+        _, section_index, item = rows[item_rows[cursor]]
+        key_tuple = (section_index, item)
+        if section_index in radio_sections:
+            selected = {key for key in selected if key[0] != section_index}
+            selected.add(key_tuple)
+        elif key_tuple in selected:
+            selected.discard(key_tuple)
+        else:
+            selected.add(key_tuple)
+
     while True:
+        menu_win.erase()
+        menu_win.box()
         menu_win.addstr(1, 2, "Filter", curses.color_pair(3) | curses.A_BOLD)
         menu_win.addstr(2, 2, hint[: menu_width - 4], curses.color_pair(6))
 
-        for i, row in enumerate(rows):
-            y = rows_top + i
+        visible_rows = max(1, menu_height - rows_top - 1)
+        selected_row = item_rows[cursor] if item_rows else 0
+        top = max(0, min(selected_row - visible_rows // 2, len(rows) - visible_rows))
+        for i, row in enumerate(rows[top : top + visible_rows], start=top):
+            y = rows_top + i - top
             if y >= menu_height - 1:
                 break
             text = label_for(row).ljust(menu_width - 4)[: menu_width - 4]
@@ -108,21 +135,22 @@ def show_filter_menu(stdscr, sections, selected, radio_sections=None):
         elif key == curses.KEY_DOWN and item_rows:
             cursor = (cursor + 1) % len(item_rows)
         elif key in (ord("\n"), curses.KEY_ENTER) and item_rows:
-            _, section_index, item = rows[item_rows[cursor]]
-            key_tuple = (section_index, item)
-            if section_index in radio_sections:
-                # Single-select: replace whatever was chosen in this section.
-                selected = {k for k in selected if k[0] != section_index}
-                selected.add(key_tuple)
-            elif key_tuple in selected:
-                selected.discard(key_tuple)
-            else:
-                selected.add(key_tuple)
+            toggle_current()
+            if on_change:
+                on_change(set(selected))
+                menu_win.touchwin()
+                menu_win.noutrefresh()
+                curses.doupdate()
         elif key in (ord("a"), ord("A")):
             if all_selected():
                 selected -= toggle_keys
             else:
                 selected |= toggle_keys
+            if on_change:
+                on_change(set(selected))
+                menu_win.touchwin()
+                menu_win.noutrefresh()
+                curses.doupdate()
         elif key == 27:  # ESC
             menu_win.clear()
             del menu_win

@@ -12,7 +12,11 @@ occupancy summary is cached with a long cooldown / background refresh.
 from __future__ import annotations
 
 import re
+import threading
+import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 
 import requests
 
@@ -21,6 +25,9 @@ from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown, reset_cached
 
 BASE_URL = "https://api.ai.cloud.ru/public/v2"
+_cluster_lock = threading.Lock()
+_capacity_cache = {}
+_inventory_cache = {}
 
 
 def _headers() -> dict:
@@ -33,7 +40,7 @@ def _headers() -> dict:
 
 def _get(path: str, params: dict | None = None):
     response = requests.get(
-        f"{BASE_URL}{path}", headers=_headers(), params=params, timeout=60
+        f"{BASE_URL}{path}", headers=_headers(), params=params, timeout=30
     )
     response.raise_for_status()
     return response.json()
@@ -61,6 +68,64 @@ def get_queue_notebooks(queue_id: str) -> list[dict]:
     """Jupyter servers of a queue; their id matches the corresponding pod id."""
     data = _get(f"/queues/{queue_id}/notebooks")
     return data.get("notebooks", data) if isinstance(data, dict) else data
+
+
+def list_workspace_notebooks() -> list[dict]:
+    """Jupyter metadata, including the user-provided description."""
+    data = _get("/notebooks/v2/notebooks")
+    return data.get("notebooks", data) if isinstance(data, dict) else data
+
+
+def pause_notebook(notebook_uuid: str) -> dict:
+    response = requests.post(
+        f"{BASE_URL}/notebooks/v2/notebook/{notebook_uuid}/pause",
+        headers=_headers(),
+        timeout=30,
+    )
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if response.status_code >= 400:
+        return {
+            "error_message": data.get("error_message")
+            or data.get("detail")
+            or response.text
+            or "pause failed",
+            "status_code": response.status_code,
+        }
+    return data if isinstance(data, dict) else {"ok": True}
+
+
+def resume_notebook(
+    notebook_uuid: str,
+    namespace: str,
+    region: str | None = None,
+    instance_type: str | None = None,
+) -> dict:
+    body = {
+        "region": region or cfg.region or "DGX2-MT",
+        "instance_type": instance_type or "free.0gpu",
+    }
+    response = requests.post(
+        f"{BASE_URL}/notebooks/v1/{namespace}/notebook/{notebook_uuid}/resume",
+        headers=_headers(),
+        json=body,
+        timeout=30,
+    )
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if response.status_code >= 400:
+        return {
+            "error_message": data.get("error_message")
+            or data.get("detail")
+            or response.text
+            or "resume failed",
+            "status_code": response.status_code,
+        }
+    return data if isinstance(data, dict) else {"ok": True}
 
 
 def queues_with_nodes(allocation_id: str) -> list[str]:
@@ -103,6 +168,290 @@ def task_name(pod: dict) -> str:
     return re.sub(r"-\d+$", "", name)
 
 
+def _workload(item: dict, kind: str, queue_name: str) -> dict:
+    return {
+        "id": item.get("id") or item.get("uid"),
+        "kind": kind,
+        "task": task_name(item),
+        "node": item.get("node_name"),
+        "queue": item.get("queue_name") or queue_name,
+        "gpu": gpu_of(item),
+        "user": item.get("user_email") or item.get("author") or "—",
+        "status": item.get("status") or "—",
+        "description": (
+            item.get("description")
+            or item.get("notebook_description")
+            or item.get("job_desc")
+            or ""
+        ),
+        "instance_type": (
+            item.get("instance_type") or item.get("instanceType") or "—"
+        ),
+        "namespace": item.get("namespace") or getattr(cfg, "workspace_ns", None) or "",
+        "created_at": item.get("created_at") or "",
+    }
+
+
+def _workspace_notebook_workload(item: dict) -> dict:
+    created_at = item.get("updated_at") or ""
+    timestamp = item.get("creationTimestamp")
+    if timestamp is not None:
+        try:
+            created_at = datetime.fromtimestamp(
+                float(timestamp),
+                tz=timezone.utc,
+            ).isoformat()
+        except (TypeError, ValueError, OSError):
+            pass
+    return {
+        "id": item.get("uid") or item.get("id"),
+        "kind": "Jupyter",
+        "task": item.get("name") or "—",
+        "node": None,
+        "queue": item.get("queue_name") or "—",
+        "gpu": 0,
+        "user": item.get("author") or "—",
+        "status": item.get("status") or "—",
+        "description": item.get("description") or "",
+        "instance_type": item.get("instanceType") or item.get("instance_type") or "—",
+        "namespace": item.get("namespace") or getattr(cfg, "workspace_ns", None) or "",
+        "created_at": created_at,
+    }
+
+
+def _fetch_queue_inventory(
+    queue: dict,
+    notebook_by_id: dict | None = None,
+    notebook_by_name: dict | None = None,
+) -> list[dict]:
+    queue_id = queue.get("id")
+    queue_name = queue.get("name") or "—"
+    if not queue_id:
+        return []
+    notebooks = get_queue_notebooks(queue_id) or []
+    notebook_by_id = notebook_by_id or {}
+    notebook_by_name = notebook_by_name or {}
+    enriched_notebooks = []
+    for item in notebooks:
+        metadata = (
+            notebook_by_id.get(item.get("id"))
+            or notebook_by_name.get(task_name(item))
+            or {}
+        )
+        enriched_notebooks.append(dict(item, **metadata))
+    notebook_ids = {item.get("id") for item in notebooks if item.get("id")}
+    workloads = [
+        _workload(item, "Jupyter", queue_name)
+        for item in enriched_notebooks
+        if item.get("node_name")
+    ]
+    workloads.extend(
+        _workload(item, "Job", queue_name)
+        for item in (get_queue_pods(queue_id) or [])
+        if item.get("node_name") and item.get("id") not in notebook_ids
+    )
+    return workloads
+
+
+def reset_cluster_cache() -> None:
+    with _cluster_lock:
+        _capacity_cache.clear()
+        _inventory_cache.clear()
+
+
+def get_cluster_snapshot(
+    allocation_name: str | None = None,
+    force: bool = False,
+    queue_names: set[str] | None = None,
+) -> dict:
+    scope = (cfg.workspace_id, cfg.allocation_id)
+    inventory_scope = (
+        scope,
+        tuple(sorted(queue_names)) if queue_names else ("*",),
+    )
+    now = time.time()
+
+    with _cluster_lock:
+        capacity = _capacity_cache.get(scope)
+        inventory = _inventory_cache.get(inventory_scope)
+
+    if force or not capacity or now - capacity["updated_at"] >= 300:
+        try:
+            response = get_allocation_nodes(cfg.allocation_id)
+            capacity = {
+                "updated_at": time.time(),
+                "nodes": response.get("nodes", []),
+                "error": None,
+            }
+            with _cluster_lock:
+                _capacity_cache[scope] = capacity
+        except requests.exceptions.RequestException as exc:
+            if not capacity:
+                capacity = {"updated_at": 0, "nodes": [], "error": str(exc)}
+            else:
+                capacity = dict(capacity, error=str(exc))
+
+    if force or not inventory or now - inventory["updated_at"] >= 20:
+        try:
+            queues = list_queues(cfg.allocation_id) or []
+            if queue_names:
+                queues = [
+                    queue
+                    for queue in queues
+                    if queue.get("name") in queue_names
+                ]
+            errors = []
+            try:
+                notebook_metadata = list_workspace_notebooks() or []
+            except Exception as exc:
+                notebook_metadata = []
+                errors.append(f"Jupyter metadata: {exc}")
+            notebook_by_id = {
+                item.get("uid") or item.get("id"): item
+                for item in notebook_metadata
+                if item.get("uid") or item.get("id")
+            }
+            notebook_by_name = {
+                item.get("name"): item
+                for item in notebook_metadata
+                if item.get("name")
+            }
+            workloads = []
+            failed_queues = set()
+            with ThreadPoolExecutor(max_workers=min(8, max(1, len(queues)))) as pool:
+                futures = {
+                    pool.submit(
+                        _fetch_queue_inventory,
+                        queue,
+                        notebook_by_id,
+                        notebook_by_name,
+                    ): queue
+                    for queue in queues
+                }
+                for future in as_completed(futures):
+                    try:
+                        workloads.extend(future.result())
+                    except Exception as exc:
+                        queue_name = futures[future].get("name") or "—"
+                        failed_queues.add(queue_name)
+                        errors.append(f"{queue_name}: {exc}")
+            if inventory and failed_queues:
+                workloads.extend(
+                    item
+                    for item in inventory.get("workloads", [])
+                    if item.get("queue") in failed_queues
+                )
+            active_notebook_ids = {
+                item.get("id")
+                for item in workloads
+                if item.get("kind") == "Jupyter" and item.get("id")
+            }
+            active_notebook_names = {
+                item.get("task")
+                for item in workloads
+                if item.get("kind") == "Jupyter" and item.get("task")
+            }
+            for item in notebook_metadata:
+                if (
+                    item.get("allocation_id")
+                    and item["allocation_id"] != cfg.allocation_id
+                ):
+                    continue
+                if (
+                    allocation_name
+                    and item.get("allocation_name")
+                    and item["allocation_name"] != allocation_name
+                ):
+                    continue
+                if queue_names and item.get("queue_name") not in queue_names:
+                    continue
+                notebook_id = item.get("uid") or item.get("id")
+                notebook_name = item.get("name")
+                if (
+                    notebook_id in active_notebook_ids
+                    or notebook_name in active_notebook_names
+                ):
+                    continue
+                workloads.append(_workspace_notebook_workload(item))
+            inventory = {
+                "updated_at": time.time(),
+                "workloads": workloads,
+                "error": "; ".join(errors) or None,
+            }
+            with _cluster_lock:
+                _inventory_cache[inventory_scope] = inventory
+        except requests.exceptions.RequestException as exc:
+            if not inventory:
+                inventory = {"updated_at": 0, "workloads": [], "error": str(exc)}
+            else:
+                inventory = dict(inventory, error=str(exc))
+
+    fallback = int(getattr(cfg, "gpu_per_node", 8) or 8)
+    nodes_by_name = {}
+    for item in capacity.get("nodes", []):
+        name = item.get("name")
+        if not name:
+            continue
+        nodes_by_name[name] = {
+            "node": name,
+            "queue": (item.get("queue") or {}).get("name") or "—",
+            "total": _node_total_gpu(item, fallback),
+            "physical_used": 0,
+            "reclaimable": 0,
+            "workloads": [],
+        }
+
+    for workload in inventory.get("workloads", []):
+        name = workload.get("node")
+        if not name:
+            continue
+        node = nodes_by_name.setdefault(
+            name,
+            {
+                "node": name,
+                "queue": "—",
+                "total": fallback,
+                "physical_used": 0,
+                "reclaimable": 0,
+                "workloads": [],
+            },
+        )
+        node["workloads"].append(workload)
+        node["physical_used"] += workload["gpu"]
+        if workload["queue"] == getattr(cfg, "shared_queue", "shared"):
+            node["reclaimable"] += workload["gpu"]
+
+    for node in nodes_by_name.values():
+        node["physical_used"] = min(node["physical_used"], node["total"])
+        node["reclaimable"] = min(node["reclaimable"], node["physical_used"])
+        node["physical_free"] = node["total"] - node["physical_used"]
+        node["effective_free"] = (
+            node["total"] - node["physical_used"] + node["reclaimable"]
+        )
+        node["workloads"].sort(key=lambda item: (item["kind"], item["task"]))
+
+    rows = sorted(
+        nodes_by_name.values(),
+        key=lambda item: (item["physical_used"] == 0, item["queue"], item["node"]),
+    )
+    jupyter = sorted(
+        (
+            workload
+            for workload in inventory.get("workloads", [])
+            if workload["kind"] == "Jupyter"
+        ),
+        key=lambda item: (item["status"].lower() != "running", item["task"]),
+    )
+    return {
+        "allocation": allocation_name or cfg.allocation_id,
+        "nodes": rows,
+        "jupyter": jupyter,
+        "capacity_updated_at": capacity.get("updated_at", 0),
+        "inventory_updated_at": inventory.get("updated_at", 0),
+        "error": capacity.get("error") or inventory.get("error"),
+    }
+
+
 def collect_free_nodes_report(
     queue_name: str,
     shared_queue_name: str | None = "shared",
@@ -135,23 +484,33 @@ def collect_free_nodes_report(
             shared_pods = get_queue_pods(shared_q_id)
 
     notebook_ids: set = set()
-    if with_pod_details and our_q_id:
-        notebook_ids = {nb["id"] for nb in get_queue_notebooks(our_q_id)}
+    if with_pod_details:
+        for queue_id in (our_q_id, shared_q_id if shared_queue_name else None):
+            if queue_id:
+                notebook_ids.update(
+                    nb.get("id")
+                    for nb in get_queue_notebooks(queue_id)
+                    if nb.get("id")
+                )
 
     gpu_per_node = int(getattr(cfg, "gpu_per_node", 8) or 8)
     workspace_ns = getattr(cfg, "workspace_ns", None)
 
     own_used: dict[str, int] = defaultdict(int)
     for pod in our_pods:
-        own_used[pod["node_name"]] += gpu_of(pod)
+        if pod.get("node_name"):
+            own_used[pod["node_name"]] += gpu_of(pod)
 
     shared_by_node: dict[str, list] = defaultdict(list)
     for pod in shared_pods:
-        shared_by_node[pod["node_name"]].append(pod)
+        if pod.get("node_name"):
+            shared_by_node[pod["node_name"]].append(pod)
 
     rows = []
     for node in our_nodes:
-        name = node["name"]
+        name = node.get("name")
+        if not name:
+            continue
         total = _node_total_gpu(node, gpu_per_node)
         used = min(own_used.get(name, 0), total)
         shared_here = shared_by_node.get(name, [])
@@ -185,7 +544,7 @@ def collect_free_nodes_report(
                         "is_notebook": p.get("id") in notebook_ids,
                     }
                     for p in our_pods
-                    if p["node_name"] == name
+                    if p.get("node_name") == name
                 ],
             }
         )
@@ -211,9 +570,10 @@ def _node_total_gpu(node: dict, fallback: int) -> int:
 def reset_queue_occupancy_cache() -> None:
     """Drop the cached queue occupancy so it refetches for a new allocation."""
     reset_cached(get_queue_occupancy)
+    reset_cluster_cache()
 
 
-@cooldown(interval=300, skip_waiting_if_none=True)
+@cooldown(interval=20, skip_waiting_if_none=True)
 @cached_background_thread()
 def get_queue_occupancy():
     """GPU occupancy of ``cfg.queue_name`` in the current allocation.
@@ -226,17 +586,39 @@ def get_queue_occupancy():
     if not queue_name or not cfg.allocation_id:
         return None
 
-    try:
-        data = collect_free_nodes_report(
-            queue_name, shared_queue_name=None, with_pod_details=False
-        )
-    except requests.exceptions.RequestException:
+    snapshot = get_cluster_snapshot(
+        queue_names={
+            queue_name,
+            getattr(cfg, "shared_queue", "shared"),
+        }
+    )
+    rows = [row for row in snapshot["nodes"] if row["queue"] == queue_name]
+    if not rows and snapshot.get("error"):
         return None
-
-    rows = data["rows"]
+    workloads = [
+        workload
+        for row in rows
+        for workload in row["workloads"]
+        if workload["queue"] == queue_name
+    ]
     return {
         "queue": queue_name,
-        "used": sum(r["own_used"] for r in rows),
+        "used": sum(r["physical_used"] for r in rows),
         "total": sum(r["total"] for r in rows),
-        "nodes": data["node_count"],
+        "reclaimable": sum(r["reclaimable"] for r in rows),
+        "jobs_used": sum(
+            workload["gpu"]
+            for workload in workloads
+            if workload["kind"] == "Job"
+        ),
+        "jupyter_used": sum(
+            workload["gpu"]
+            for workload in workloads
+            if workload["kind"] == "Jupyter"
+        ),
+        "nodes": len(rows),
+        "updated_at": min(
+            snapshot["capacity_updated_at"],
+            snapshot["inventory_updated_at"],
+        ),
     }
