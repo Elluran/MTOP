@@ -237,11 +237,24 @@ def draw_job_list(
     separators = len(headers) - 1  # Space between columns
     usable_width = available_width - separators
 
+    # Status and Queue size to just fit the longest value in the column (never
+    # narrower than their header). Computed from the current job data.
+    status_width = len("Status")
+    queue_width = len("Queue")
+    priority_width = len("P")
+    for job in jobs_data:
+        status_text = str(job.get("display_status", job.get("status", "")))
+        status_width = max(status_width, len(status_text))
+        queue_width = max(queue_width, len(str(job.get("queue_name", ""))))
+        priority_width = max(
+            priority_width, len(priority_symbol(job.get("priority_class")))
+        )
+
     # Fixed widths for columns that must not wrap (calculated from sample data)
     fixed_widths = {
-        "Status": 10,  # Status - "Running" fits in 8
-        "P": 2,
-        "Queue": 16,
+        "Status": status_width,
+        "P": priority_width + 1,  # extra free cell after the priority symbol
+        "Queue": queue_width + 1,  # extra free cell after the queue name
         "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
         "Created": 19,  # Created - "2025-07-19 13:55:59" (UTC+3) needs 19
         "GPUs": 4,  # GPUs - max expected is 4 chars
@@ -254,7 +267,7 @@ def draw_job_list(
     remaining_width = usable_width - fixed_total
 
     if remaining_width < 25:
-        fixed_widths["Queue"] = 10
+        fixed_widths["Queue"] = min(fixed_widths["Queue"], 10)
         fixed_widths["Instance Type"] = 7
         fixed_total = sum(fixed_widths.values())
         remaining_width = usable_width - fixed_total
