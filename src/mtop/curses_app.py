@@ -81,6 +81,7 @@ class JobMonitor:
         # shown on the GPU usage bar and selectable in the filter menu.
         self.allocation_name = None
         self.all_jobs_data = []
+        self.jobs_data = []
         self.jobs_error = None
         self.expanded_job_names = set()
         self.job_nodes_cache = {}
@@ -782,6 +783,11 @@ class JobMonitor:
         threading.Thread(target=self.animate_header, daemon=True).start()
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
+
+        # Paint an initial frame (header, empty table, "fetching" bars, footer)
+        # right away so the user isn't left staring at a black screen while the
+        # blocking allocation resolve and first fetch pipeline run below.
+        self.draw_main_screen()
 
         # Resolve the current allocation up front so the very first job fetch
         # is scoped to it rather than the whole region.
