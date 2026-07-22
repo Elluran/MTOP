@@ -405,6 +405,10 @@ class JobMonitor:
             self.expanded_job_names.discard(job_name)
             return
         self.expanded_job_names.add(job_name)
+        self._schedule_job_nodes_fetch(job_name)
+
+    def _schedule_job_nodes_fetch(self, job_name):
+        """Fetch a job's nodes on a background thread (30s cache freshness)."""
         now = time.time()
         with self.job_nodes_lock:
             cached = self.job_nodes_cache.get(job_name)
@@ -863,7 +867,20 @@ class JobMonitor:
                 self.prev_selected = self.selected_job
                 self.selected_job += 1
             elif key in (ord("\n"), curses.KEY_ENTER) and self.jobs_data:
-                show_action_menu(self.jobs_data, self.selected_job, self.stdscr)
+                job_name = self.jobs_data[self.selected_job].get("job_name")
+                if job_name:
+                    self._schedule_job_nodes_fetch(job_name)
+
+                def nodes_state(name=job_name):
+                    with self.job_nodes_lock:
+                        return dict(self.job_nodes_cache.get(name) or {})
+
+                show_action_menu(
+                    self.jobs_data,
+                    self.selected_job,
+                    self.stdscr,
+                    nodes_state=nodes_state,
+                )
                 self.stdscr.nodelay(False)
                 self.stdscr.timeout(200)
             elif key in (ord("n"), ord("N")):

@@ -1,7 +1,7 @@
 import curses
 import subprocess
 from mtop.text_utils import wrap_text
-from mtop.cloud.jobs import delete_job, get_job_nodes, restart_job
+from mtop.cloud.jobs import delete_job, restart_job
 from mtop.config import config as cfg
 from mtop.ui.logs_screen import show_logs_screen
 from mtop.ui.notifications import show_notification
@@ -81,22 +81,33 @@ def show_confirmation_dialog(
             return False
 
 
-def show_action_menu(jobs_data, selected_job, stdscr):
-    """Show the action menu for selected job."""
+def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
+    """Show the action menu for selected job.
+
+    ``nodes_state`` is an optional zero-arg callable returning the cached
+    node-fetch state dict (``{"loading", "nodes", "error"}``) for this job,
+    as maintained by ``JobMonitor.job_nodes_cache``. Nodes are fetched on a
+    background thread so the menu opens instantly; the Nodes line updates
+    live once the fetch completes. Without it, no nodes are shown.
+    """
     if not jobs_data or not 0 <= selected_job < len(jobs_data):
         return
     job = jobs_data[selected_job]
     job_name = job.get("job_name") or "—"
     job_description = job.get("job_desc") or "—"
-    try:
-        node_names = get_job_nodes(
-            job_name,
-            cfg.workspace_api_key,
-            cfg.workspace_id,
-        )
-        nodes_text = ", ".join(node_names) if node_names else "not assigned"
-    except Exception:
-        nodes_text = "unavailable"
+
+    def current_nodes_text():
+        if nodes_state is None:
+            return "unknown"
+        state = nodes_state() or {}
+        if state.get("loading"):
+            return "loading…"
+        if state.get("error"):
+            return "unavailable"
+        node_names = state.get("nodes") or []
+        if not node_names and not state:
+            return "unknown"
+        return ", ".join(node_names) if node_names else "not assigned"
 
     height, width = stdscr.getmaxyx()
     if height < 14 or width < 22:
@@ -112,15 +123,21 @@ def show_action_menu(jobs_data, selected_job, stdscr):
         "Stop Job",
         "Close",
     ]
-    details = [
-        f"Status: {job.get('display_status', job.get('status', '—'))}",
-        f"Priority: {job.get('priority_class') or '?'}",
-        f"Queue: {job.get('queue_name') or '—'}",
-        f"GPUs: {job.get('gpu_count', '—')}",
-    ]
-    details.extend(wrap_text(f"Nodes: {nodes_text}", content_width)[:2])
-    details.extend(wrap_text(f"Description: {job_description}", content_width)[:2])
-    details = details[: max(1, height - len(options) - 8)]
+    def build_details(nodes_text, max_lines):
+        lines = [
+            f"Status: {job.get('display_status', job.get('status', '—'))}",
+            f"Priority: {job.get('priority_class') or '?'}",
+            f"Queue: {job.get('queue_name') or '—'}",
+            f"GPUs: {job.get('gpu_count', '—')}",
+        ]
+        # Single reserved row for nodes; a long node list may wrap to a second
+        # row, pushing the description down (options stay anchored below).
+        lines.extend(wrap_text(f"Nodes: {nodes_text}", content_width)[:2])
+        lines.extend(wrap_text(f"Description: {job_description}", content_width)[:2])
+        return lines[:max_lines]
+
+    details_capacity = max(1, height - len(options) - 8)
+    details = build_details(current_nodes_text(), details_capacity)
 
     kitten = [
         r"       |\      _,,,---,,_",
@@ -151,12 +168,14 @@ def show_action_menu(jobs_data, selected_job, stdscr):
     for line in details:
         menu_win.addstr(current_line, 2, line[:content_width], curses.color_pair(2))
         current_line += 1
-    current_line += 1
+    # Options are anchored to the bottom of the window so they never move.
+    options_row = menu_height - 1 - len(options)
     if show_kitten:
         kitten_row = menu_height - 1 - len(kitten)
         for idx, line in enumerate(kitten):
             menu_win.addstr(kitten_row + idx, kitten_col, line, curses.color_pair(2))
     selected_option_idx = 0
+    menu_win.timeout(200)  # Refresh nodes line while the background fetch runs
 
     def curr_option():
         return options[selected_option_idx]
@@ -171,6 +190,18 @@ def show_action_menu(jobs_data, selected_job, stdscr):
         else:
             show_notification(stdscr, f"{action} requested")
 
+    details_start = 2 + len(name_lines)
+    details_rows = options_row - 1 - details_start
+
+    def redraw_details(win=menu_win):
+        lines = build_details(current_nodes_text(), details_rows)
+        for row in range(details_rows):
+            text = lines[row] if row < len(lines) else ""
+            win.addstr(
+                details_start + row, 2, text[:content_width].ljust(content_width),
+                curses.color_pair(2),
+            )
+
     while True:
         # Draw options
         for i in range(len(options)):
@@ -180,12 +211,15 @@ def show_action_menu(jobs_data, selected_job, stdscr):
                 else curses.color_pair(2)
             )
             color = color | curses.A_BOLD
-            menu_win.addstr(current_line + i, 2, f"{i + 1}. {options[i]}", color)
+            menu_win.addstr(options_row + i, 2, f"{i + 1}. {options[i]}", color)
 
+        redraw_details()
         menu_win.refresh()
 
         key = menu_win.getch()
 
+        if key == -1:  # timeout tick — just redraw
+            continue
         if key == curses.KEY_UP and selected_option_idx > 0:
             selected_option_idx -= 1
         elif key == curses.KEY_DOWN and selected_option_idx < len(options) - 1:
