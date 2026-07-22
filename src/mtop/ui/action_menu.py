@@ -123,21 +123,22 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
         "Stop Job",
         "Close",
     ]
-    def build_details(nodes_text, max_lines):
+    # Cap node lines so a huge assignment can't overflow the terminal; the
+    # window grows vertically to fit whatever fits within this cap.
+    MAX_NODE_LINES = 6
+
+    def build_details(nodes_text):
         lines = [
             f"Status: {job.get('display_status', job.get('status', '—'))}",
             f"Priority: {job.get('priority_class') or '?'}",
             f"Queue: {job.get('queue_name') or '—'}",
             f"GPUs: {job.get('gpu_count', '—')}",
         ]
-        # Single reserved row for nodes; a long node list may wrap to a second
-        # row, pushing the description down (options stay anchored below).
-        lines.extend(wrap_text(f"Nodes: {nodes_text}", content_width)[:2])
+        # The node list may wrap over several rows; the window resizes so the
+        # description below stays visible instead of being erased.
+        lines.extend(wrap_text(f"Nodes: {nodes_text}", content_width)[:MAX_NODE_LINES])
         lines.extend(wrap_text(f"Description: {job_description}", content_width)[:2])
-        return lines[:max_lines]
-
-    details_capacity = max(1, height - len(options) - 8)
-    details = build_details(current_nodes_text(), details_capacity)
+        return lines
 
     kitten = [
         r"       |\      _,,,---,,_",
@@ -151,31 +152,7 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
 
     wrapped_name = wrap_text(job_name, menu_width - 4)
     name_lines = wrapped_name[:2]
-    header_lines = 1 + len(name_lines) + len(details)
-    menu_height = min(height, header_lines + len(options) + 3)
-    menu_y = (height - menu_height) // 2
-    menu_x = (width - menu_width) // 2
-
-    menu_win = curses.newwin(menu_height, menu_width, menu_y, menu_x)
-    menu_win.keypad(True)
-    menu_win.box()
-
-    menu_win.addstr(1, 2, "Job details", curses.color_pair(3) | curses.A_BOLD)
-    current_line = 2
-    for line in name_lines:
-        menu_win.addstr(current_line, 2, line, curses.color_pair(2) | curses.A_BOLD)
-        current_line += 1
-    for line in details:
-        menu_win.addstr(current_line, 2, line[:content_width], curses.color_pair(2))
-        current_line += 1
-    # Options are anchored to the bottom of the window so they never move.
-    options_row = menu_height - 1 - len(options)
-    if show_kitten:
-        kitten_row = menu_height - 1 - len(kitten)
-        for idx, line in enumerate(kitten):
-            menu_win.addstr(kitten_row + idx, kitten_col, line, curses.color_pair(2))
     selected_option_idx = 0
-    menu_win.timeout(200)  # Refresh nodes line while the background fetch runs
 
     def curr_option():
         return options[selected_option_idx]
@@ -190,19 +167,47 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
         else:
             show_notification(stdscr, f"{action} requested")
 
-    details_start = 2 + len(name_lines)
-    details_rows = options_row - 1 - details_start
+    menu_win = None
+    drawn_detail_count = -1  # number of detail rows the current window was built for
 
-    def redraw_details(win=menu_win):
-        lines = build_details(current_nodes_text(), details_rows)
-        for row in range(details_rows):
-            text = lines[row] if row < len(lines) else ""
-            win.addstr(
-                details_start + row, 2, text[:content_width].ljust(content_width),
-                curses.color_pair(2),
-            )
+    def build_window(detail_count):
+        """(Re)create the menu window sized to fit ``detail_count`` detail rows."""
+        header_lines = 1 + len(name_lines) + detail_count
+        menu_height = min(height, header_lines + len(options) + 3)
+        menu_y = (height - menu_height) // 2
+        menu_x = (width - menu_width) // 2
+        win = curses.newwin(menu_height, menu_width, menu_y, menu_x)
+        win.keypad(True)
+        win.timeout(200)  # Refresh nodes line while the background fetch runs
+        win.box()
+        win.addstr(1, 2, "Job details", curses.color_pair(3) | curses.A_BOLD)
+        line = 2
+        for text in name_lines:
+            win.addstr(line, 2, text, curses.color_pair(2) | curses.A_BOLD)
+            line += 1
+        if show_kitten:
+            kitten_row = menu_height - 1 - len(kitten)
+            for idx, art in enumerate(kitten):
+                win.addstr(kitten_row + idx, kitten_col, art, curses.color_pair(2))
+        return win, menu_height
 
     while True:
+        details = build_details(current_nodes_text())
+        # Clamp to what the terminal can show, keeping options + borders visible.
+        max_detail_rows = max(1, height - len(name_lines) - len(options) - 4)
+        detail_count = min(len(details), max_detail_rows)
+
+        if menu_win is None or detail_count != drawn_detail_count:
+            if menu_win is not None:
+                # A growing window (the usual case once nodes resolve) fully
+                # covers the old footprint, so just drop it and redraw on top.
+                del menu_win
+            menu_win, menu_height = build_window(detail_count)
+            drawn_detail_count = detail_count
+
+        details_start = 2 + len(name_lines)
+        options_row = menu_height - 1 - len(options)
+
         # Draw options
         for i in range(len(options)):
             color = (
@@ -213,7 +218,14 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
             color = color | curses.A_BOLD
             menu_win.addstr(options_row + i, 2, f"{i + 1}. {options[i]}", color)
 
-        redraw_details()
+        # Draw detail rows
+        for row in range(detail_count):
+            text = details[row] if row < len(details) else ""
+            menu_win.addstr(
+                details_start + row, 2,
+                text[:content_width].ljust(content_width),
+                curses.color_pair(2),
+            )
         menu_win.refresh()
 
         key = menu_win.getch()
