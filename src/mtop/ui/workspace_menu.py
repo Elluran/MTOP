@@ -1,5 +1,7 @@
 import curses
 
+from mtop.ui.mouse import wheel_direction
+
 
 def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
     """Show a blocking, single-select startup menu of workspaces.
@@ -65,6 +67,10 @@ def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
             cursor = (cursor - 1) % len(workspaces)
         elif key == curses.KEY_DOWN:
             cursor = (cursor + 1) % len(workspaces)
+        elif key == curses.KEY_MOUSE:
+            direction = wheel_direction()
+            if direction:
+                cursor = (cursor + direction) % len(workspaces)
         elif key in (ord("\n"), curses.KEY_ENTER):
             menu_win.clear()
             return workspaces[cursor]

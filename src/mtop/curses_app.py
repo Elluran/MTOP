@@ -28,6 +28,7 @@ from mtop.cloud.monitoring import (
 from .config import CREDS_MISSING_MSG, config as cfg
 from mtop.utils import reset_cached
 from mtop.ui.job_list import draw_job_list
+from mtop.ui.mouse import enable_mouse, wheel_direction
 from mtop.ui.notifications import show_notification
 from mtop.ui.action_menu import show_action_menu
 from mtop.ui.status_filter_menu import show_filter_menu
@@ -333,36 +334,205 @@ class JobMonitor:
         with self.job_nodes_lock:
             self.job_nodes_cache.clear()
 
-    def open_setup_menu(self):
-        """Re-run workspace, allocation and queue selection."""
-        setup_colors()
+    def _draw_settings_screen(self, fields, selected):
+        """Draw the Settings tab: a list of fields with their current values."""
+        with self.screen_lock:
+            self.stdscr.erase()
+            height, width = self.stdscr.getmaxyx()
+            try:
+                self.stdscr.addstr(
+                    0, 0, "Settings"[: max(0, width - 1)],
+                    curses.color_pair(3) | curses.A_BOLD,
+                )
+                self.stdscr.addstr(
+                    1, 0, "─" * max(0, width - 1), curses.color_pair(3)
+                )
+            except curses.error:
+                pass
+            values = {
+                "Workspace": cfg.region or "—",
+                "Allocation": self.allocation_name or "—",
+                "Queue": getattr(cfg, "queue_name", None) or "—",
+            }
+            label_w = max(len(field) for field in fields)
+            start_row = 3
+            for i, field in enumerate(fields):
+                attr = curses.color_pair(1) if i == selected else curses.color_pair(2)
+                text = f"  {field.ljust(label_w)} : {values.get(field, '—')}"
+                try:
+                    self.stdscr.addstr(
+                        start_row + i,
+                        1,
+                        text.ljust(max(0, width - 2))[: max(0, width - 2)],
+                        attr,
+                    )
+                except curses.error:
+                    pass
+
+            row = height - 1
+            tabs_end = self._draw_tabs(row, active="settings")
+            hint = "↑↓ select · Enter change · 1 Jobs · Ctrl+C quit"
+            hint_x = tabs_end + 2
+            if hint_x < width - 1:
+                try:
+                    self.stdscr.addstr(
+                        row,
+                        hint_x,
+                        hint[: max(0, width - 1 - hint_x)],
+                        curses.color_pair(6),
+                    )
+                except curses.error:
+                    pass
+            self.stdscr.noutrefresh()
+            curses.doupdate()
+
+    def _edit_workspace_field(self):
+        """Modal single-select for the workspace (region)."""
+        chosen = show_workspace_menu(
+            self.stdscr, WORKSPACES, title="Select a workspace"
+        )
         self.stdscr.nodelay(False)
         self.stdscr.timeout(-1)
-        try:
-            self.stdscr.erase()
-            self.stdscr.refresh()
-        except curses.error:
-            pass
-        try:
-            configured = _prompt_setup_reconfigure(self.stdscr)
-        except Exception as exc:
-            configured = False
-            show_notification(self.stdscr, f"Setup failed: {exc}")
-        if not configured:
-            self.stdscr.nodelay(False)
-            self.stdscr.timeout(200)
-            self.draw_main_screen()
+        if not chosen or chosen == cfg.region:
             return
-
+        cfg.save(region=chosen)
         self._reset_scope_caches()
         try:
             self.allocation_name = self.current_allocation_name(block=True)
         except Exception as exc:
             self.allocation_name = None
-            self.jobs_error = str(exc)
+            show_notification(self.stdscr, f"Failed to resolve allocation: {exc}")
+
+    def _edit_allocation_field(self):
+        """Modal single-select for the allocation, scoping the whole app."""
+        try:
+            allocs = allocations.allocations_for_workspace()
+        except Exception as exc:
+            show_notification(self.stdscr, f"Failed to load allocations: {exc}")
+            return
+        alloc_by_name = {a.get("name"): a for a in allocs if a.get("name")}
+        names = sorted(alloc_by_name)
+        if not names:
+            show_notification(self.stdscr, "No allocations available for workspace")
+            return
+        chosen_name = show_workspace_menu(
+            self.stdscr, names, title="Select an allocation"
+        )
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(-1)
+        if not chosen_name:
+            return
+        chosen = alloc_by_name[chosen_name]
+        if chosen.get("id") == cfg.allocation_id:
+            return
+        saved = {"allocation_id": chosen["id"]}
+        # Jobs are scoped by region + allocation name, so follow the
+        # allocation's region too.
+        if chosen.get("region_key"):
+            saved["region"] = chosen["region_key"]
+        try:
+            queue_names = nodes.queues_with_nodes(chosen["id"])
+        except Exception:
+            queue_names = []
+        if not queue_names:
+            show_notification(self.stdscr, "No queues available for allocation")
+            return
+        current_queue = getattr(cfg, "queue_name", None)
+        if current_queue not in queue_names:
+            chosen_queue = show_workspace_menu(
+                self.stdscr, queue_names, title="Select a queue"
+            )
+            self.stdscr.nodelay(False)
+            self.stdscr.timeout(-1)
+            if not chosen_queue:
+                return
+            saved["queue_name"] = chosen_queue
+        cfg.save(**saved)
+        self.allocation_name = chosen_name
+        self._reset_scope_caches()
+
+    def _edit_queue_field(self):
+        """Modal single-select for the queue owning at least one node."""
+        try:
+            queue_names = nodes.queues_with_nodes(cfg.allocation_id)
+        except Exception as exc:
+            show_notification(self.stdscr, f"Failed to load queues: {exc}")
+            return
+        if not queue_names:
+            show_notification(self.stdscr, "No queues with nodes for allocation")
+            return
+        chosen = show_workspace_menu(
+            self.stdscr, queue_names, title="Select a queue"
+        )
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(-1)
+        if not chosen or chosen == getattr(cfg, "queue_name", None):
+            return
+        cfg.save(queue_name=chosen)
+        self._reset_scope_caches()
+
+    def open_settings_view(self):
+        """Settings tab: workspace/allocation/queue fields, each editable via
+        a modal single-select menu opened with Enter.
+
+        Returns "quit" if the user requested exit, otherwise None.
+        """
+        setup_colors()
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(-1)
+        fields = ["Workspace", "Allocation", "Queue"]
+        selected = 0
+        while True:
+            self._draw_settings_screen(fields, selected)
+            key = self.stdscr.getch()
+            if key == 3:  # Ctrl+C
+                return "quit"
+            if key == ord("1") or key == 27:
+                break
+            if key in (ord("2"), ord("Q")):
+                result = self.open_resource_view("nodes")
+                if result == "quit":
+                    return "quit"
+                if result != "settings":
+                    return None
+                setup_colors()
+                self.stdscr.nodelay(False)
+                self.stdscr.timeout(-1)
+            elif key == ord("3"):
+                result = self.open_resource_view("jupyter")
+                if result == "quit":
+                    return "quit"
+                if result != "settings":
+                    return None
+                setup_colors()
+                self.stdscr.nodelay(False)
+                self.stdscr.timeout(-1)
+            elif key == ord("4"):
+                continue
+            elif key == curses.KEY_UP:
+                selected = (selected - 1) % len(fields)
+            elif key == curses.KEY_DOWN:
+                selected = (selected + 1) % len(fields)
+            elif key == curses.KEY_MOUSE:
+                direction = wheel_direction()
+                if direction:
+                    selected = (selected + direction) % len(fields)
+            elif key in (ord("\n"), curses.KEY_ENTER):
+                field = fields[selected]
+                if field == "Workspace":
+                    self._edit_workspace_field()
+                elif field == "Allocation":
+                    self._edit_allocation_field()
+                else:
+                    self._edit_queue_field()
+                setup_colors()
+                self.stdscr.nodelay(False)
+                self.stdscr.timeout(-1)
+
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
         self.draw_main_screen()
+        return None
 
     def sort_jobs(self, jobs):
         reverse = self.sort_gpu_desc
@@ -521,7 +691,12 @@ class JobMonitor:
         Returns the x position just after the last drawn tab.
         """
         _, width = self.stdscr.getmaxyx()
-        tabs = [("1 Jobs", "jobs"), ("2 Nodes", "nodes"), ("3 Jupyter", "jupyter")]
+        tabs = [
+            ("1 Jobs", "jobs"),
+            ("2 Nodes", "nodes"),
+            ("3 Jupyter", "jupyter"),
+            ("4 Settings", "settings"),
+        ]
         x = 1
         for label, key in tabs:
             if x >= width - 1:
@@ -548,7 +723,7 @@ class JobMonitor:
         status_text = f"[{status}]{filter_text}"
         esc_hint = "Esc: clear search" if self.search_query else "Ctrl+C: quit"
         hints = (
-            f"Tab filters · / search · S setup · "
+            f"Tab filters · / search · "
             f"</> GPU sort · ↑↓ select · N nodes · Enter · {esc_hint}"
         )
         row = height - 1
@@ -872,6 +1047,14 @@ class JobMonitor:
             elif key == curses.KEY_DOWN and self.selected_job < len(self.jobs_data) - 1:
                 self.prev_selected = self.selected_job
                 self.selected_job += 1
+            elif key == curses.KEY_MOUSE:
+                direction = wheel_direction()
+                if direction < 0 and self.selected_job > 0:
+                    self.prev_selected = self.selected_job
+                    self.selected_job -= 1
+                elif direction > 0 and self.selected_job < len(self.jobs_data) - 1:
+                    self.prev_selected = self.selected_job
+                    self.selected_job += 1
             elif key in (ord("\n"), curses.KEY_ENTER) and self.jobs_data:
                 job_name = self.jobs_data[self.selected_job].get("job_name")
                 if job_name:
@@ -898,13 +1081,20 @@ class JobMonitor:
             elif key == ord("/"):
                 self.handle_search()
             elif key in (ord("2"), ord("Q")):
-                if self.open_resource_view("nodes") == "quit":
+                result = self.open_resource_view("nodes")
+                if result == "quit":
+                    break
+                if result == "settings" and self.open_settings_view() == "quit":
                     break
             elif key == ord("3"):
-                if self.open_resource_view("jupyter") == "quit":
+                result = self.open_resource_view("jupyter")
+                if result == "quit":
                     break
-            elif key in (ord("s"), ord("S")):
-                self.open_setup_menu()
+                if result == "settings" and self.open_settings_view() == "quit":
+                    break
+            elif key == ord("4"):
+                if self.open_settings_view() == "quit":
+                    break
             elif key == ord("\t"):
                 self.open_filter_menu()
                 self.stdscr.nodelay(False)
@@ -967,75 +1157,6 @@ def _prompt_startup_selection(stdscr):
     return True
 
 
-def _prompt_setup_reconfigure(stdscr):
-    """Re-run workspace, allocation and queue selection.
-
-    All three prompts are always shown. Choices are persisted only after the
-    queue step succeeds; Esc/Ctrl+C at any step aborts without changing config.
-    """
-    setup_colors()
-    stdscr.nodelay(False)
-    stdscr.timeout(-1)
-
-    chosen = show_workspace_menu(stdscr, WORKSPACES)
-    if not chosen:
-        return False
-    saved = {"region": chosen}
-    previous_region = cfg.region
-    cfg.region = chosen
-
-    try:
-        reset_cached(allocations.list_allocations)
-        allocs = allocations.allocations_for_workspace()
-    except Exception as exc:
-        cfg.region = previous_region
-        show_notification(stdscr, f"Failed to load allocations: {exc}")
-        return False
-    alloc_names = sorted(a.get("name") for a in allocs if a.get("name"))
-    if not alloc_names:
-        cfg.region = previous_region
-        show_notification(
-            stdscr,
-            "No allocations available for this workspace.",
-        )
-        return False
-    chosen_name = show_workspace_menu(
-        stdscr, alloc_names, title="Select an allocation"
-    )
-    if not chosen_name:
-        cfg.region = previous_region
-        return False
-    chosen_alloc = next(a for a in allocs if a.get("name") == chosen_name)
-    saved["allocation_id"] = chosen_alloc["id"]
-    if chosen_alloc.get("region_key"):
-        saved["region"] = chosen_alloc["region_key"]
-        cfg.region = chosen_alloc["region_key"]
-
-    try:
-        queue_names = nodes.queues_with_nodes(chosen_alloc["id"])
-    except Exception as exc:
-        cfg.region = previous_region
-        show_notification(stdscr, f"Failed to load queues: {exc}")
-        return False
-    if not queue_names:
-        cfg.region = previous_region
-        show_notification(
-            stdscr,
-            "No queues with nodes available for this allocation.",
-        )
-        return False
-    chosen_queue = show_workspace_menu(
-        stdscr, queue_names, title="Select a queue"
-    )
-    if not chosen_queue:
-        cfg.region = previous_region
-        return False
-    saved["queue_name"] = chosen_queue
-
-    cfg.save(**saved)
-    return True
-
-
 def main(stdscr):
     """Main function to run the job monitor."""
     if not cfg.region or not cfg.allocation_id or not getattr(cfg, "queue_name", None):
@@ -1043,6 +1164,7 @@ def main(stdscr):
     if not _prompt_startup_selection(stdscr):
         return
 
+    enable_mouse()
     app = JobMonitor(stdscr)
     app.run()
 

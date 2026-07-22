@@ -5,6 +5,7 @@ from mtop.cloud.jobs import delete_job, restart_job
 from mtop.config import config as cfg
 from mtop.ui.logs_screen import show_logs_screen
 from mtop.ui.notifications import show_notification
+from mtop.ui.mouse import wheel_direction
 
 
 def show_confirmation_dialog(
@@ -66,6 +67,12 @@ def show_confirmation_dialog(
             selected_option -= 1
         elif key == curses.KEY_DOWN and selected_option < len(options) - 1:
             selected_option += 1
+        elif key == curses.KEY_MOUSE:
+            direction = wheel_direction()
+            if direction < 0 and selected_option > 0:
+                selected_option -= 1
+            elif direction > 0 and selected_option < len(options) - 1:
+                selected_option += 1
         elif key == ord("\n") or key == curses.KEY_ENTER:
             result = selected_option == 0  # True if "Yes" selected
             dialog_win.clear()
@@ -236,6 +243,12 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
             selected_option_idx -= 1
         elif key == curses.KEY_DOWN and selected_option_idx < len(options) - 1:
             selected_option_idx += 1
+        elif key == curses.KEY_MOUSE:
+            direction = wheel_direction()
+            if direction < 0 and selected_option_idx > 0:
+                selected_option_idx -= 1
+            elif direction > 0 and selected_option_idx < len(options) - 1:
+                selected_option_idx += 1
         elif key == ord("\n") or key == curses.KEY_ENTER:
             if curr_option() == "Restart Job":
                 menu_win.clear()

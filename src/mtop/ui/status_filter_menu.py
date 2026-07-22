@@ -1,5 +1,7 @@
 import curses
 
+from mtop.ui.mouse import wheel_direction
+
 
 def show_filter_menu(
     stdscr,
@@ -134,6 +136,10 @@ def show_filter_menu(
             cursor = (cursor - 1) % len(item_rows)
         elif key == curses.KEY_DOWN and item_rows:
             cursor = (cursor + 1) % len(item_rows)
+        elif key == curses.KEY_MOUSE and item_rows:
+            direction = wheel_direction()
+            if direction:
+                cursor = (cursor + direction) % len(item_rows)
         elif key in (ord("\n"), curses.KEY_ENTER) and item_rows:
             toggle_current()
             if on_change:

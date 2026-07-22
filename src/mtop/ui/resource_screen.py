@@ -9,6 +9,7 @@ from mtop.text_utils import truncate_text, wrap_text
 from mtop.ui.action_menu import show_confirmation_dialog
 from mtop.ui.notifications import show_notification
 from mtop.ui.status_filter_menu import show_filter_menu
+from mtop.ui.mouse import wheel_direction
 
 
 def _age(value):
@@ -144,6 +145,7 @@ def _draw_tabs(stdscr, mode, width, row):
         ("jobs", "1 Jobs"),
         ("nodes", "2 Nodes"),
         ("jupyter", "3 Jupyter"),
+        ("settings", "4 Settings"),
     ]
     x = 1
     for key, label in labels:
@@ -326,6 +328,12 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
             selected_option_idx -= 1
         elif key == curses.KEY_DOWN and selected_option_idx < len(options) - 1:
             selected_option_idx += 1
+        elif key == curses.KEY_MOUSE:
+            direction = wheel_direction()
+            if direction < 0 and selected_option_idx > 0:
+                selected_option_idx -= 1
+            elif direction > 0 and selected_option_idx < len(options) - 1:
+                selected_option_idx += 1
         elif key in (10, 13, curses.KEY_ENTER):
             choice = options[selected_option_idx]
             if choice == "Close":
@@ -419,6 +427,12 @@ def _show_details(stdscr, title, lines):
             scroll = max(0, scroll - 1)
         elif key == curses.KEY_DOWN:
             scroll = min(max(0, len(lines) - visible), scroll + 1)
+        elif key == curses.KEY_MOUSE:
+            direction = wheel_direction()
+            if direction < 0:
+                scroll = max(0, scroll - 3)
+            elif direction > 0:
+                scroll = min(max(0, len(lines) - visible), scroll + 3)
         elif key == curses.KEY_PPAGE:
             scroll = max(0, scroll - visible)
         elif key == curses.KEY_NPAGE:
@@ -681,10 +695,18 @@ def show_resource_screen(
             mode = "nodes"
         elif key == ord("3"):
             mode = "jupyter"
+        elif key == ord("4"):
+            return "settings"
         elif key == curses.KEY_UP and selected[mode] > 0:
             selected[mode] -= 1
         elif key == curses.KEY_DOWN and selected[mode] < len(rows) - 1:
             selected[mode] += 1
+        elif key == curses.KEY_MOUSE:
+            direction = wheel_direction()
+            if direction < 0 and selected[mode] > 0:
+                selected[mode] -= 1
+            elif direction > 0 and selected[mode] < len(rows) - 1:
+                selected[mode] += 1
         elif key in (10, 13, curses.KEY_ENTER) and rows:
             if mode == "nodes":
                 _show_node_details(stdscr, rows[selected[mode]])

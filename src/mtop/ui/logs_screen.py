@@ -4,6 +4,7 @@ import json
 from mtop.cloud.logs import get_job_logs
 from mtop.get_nfs_logs import get_logs
 from mtop.text_utils import wrap_text
+from mtop.ui.mouse import wheel_direction
 from mtop.config import config as cfg
 
 
@@ -198,6 +199,12 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
             top = pager.rewind(top, 1)
         elif key == curses.KEY_DOWN:
             top = pager.advance(top, 1)
+        elif key == curses.KEY_MOUSE:
+            direction = wheel_direction()
+            if direction < 0:
+                top = pager.rewind(top, 3)
+            elif direction > 0:
+                top = pager.advance(top, 3)
         elif key == curses.KEY_PPAGE:
             top = pager.rewind(top, visible_lines)
         elif key == curses.KEY_NPAGE:
