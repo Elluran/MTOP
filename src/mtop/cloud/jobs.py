@@ -177,8 +177,8 @@ def get_job_nodes(job_name, api_key=None, workspace_id=None):
     return data.get("node_names", []) if isinstance(data, dict) else []
 
 
-@cooldown(interval=10)
-@cached_background_thread(blocking_first=True)
+@cooldown(interval=10, skip_waiting_if_none=True)
+@cached_background_thread()
 def list_jobs(
     api_key: str,
     workspace_id: str,

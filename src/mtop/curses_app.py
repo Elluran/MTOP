@@ -1052,9 +1052,13 @@ class JobMonitor:
         # blocking allocation resolve and first fetch pipeline run below.
         self.draw_main_screen()
 
-        # Resolve the current allocation up front so the very first job fetch
-        # is scoped to it rather than the whole region.
-        self.allocation_name = self.current_allocation_name(block=True)
+        # Resolve the current allocation without blocking the UI thread: the
+        # allocations list is fetched on a background thread and the name is
+        # filled in (see the in-loop resolution below) as soon as it lands.
+        # Blocking here froze the whole UI on startup — the initial frame was
+        # painted but no input was processed, so tabs could not be switched
+        # until the (potentially slow) network fetches returned.
+        self.allocation_name = self.current_allocation_name(block=False)
 
         while True:
             try:
@@ -1099,7 +1103,7 @@ class JobMonitor:
 
             if self.allocation_name is None:
                 try:
-                    self.allocation_name = self.current_allocation_name(block=True)
+                    self.allocation_name = self.current_allocation_name(block=False)
                 except Exception as exc:
                     self.jobs_error = str(exc)
 
