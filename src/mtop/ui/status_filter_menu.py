@@ -9,6 +9,7 @@ def show_filter_menu(
     selected,
     radio_sections=None,
     on_change=None,
+    modal_title="Filter",
 ):
     """Show a modal checkbox menu grouped into labelled sections.
 
@@ -24,6 +25,7 @@ def show_filter_menu(
             the "toggle all" shortcut ignores it.
         on_change (callable, optional): Called with the updated selection
             after every change while the menu remains open.
+        modal_title (str, optional): Title shown at the top of the modal.
 
     Controls:
         ↑/↓    Move between items
@@ -72,7 +74,7 @@ def show_filter_menu(
         return ""
 
     hint = "Enter: select  a: all  Esc: close"
-    content_widths = [len(label_for(r)) for r in rows] + [len(hint), len("Filter")]
+    content_widths = [len(label_for(r)) for r in rows] + [len(hint), len(modal_title)]
     menu_width = min(max(max(content_widths) + 4, 32), max(10, stdscr.getmaxyx()[1] - 2))
     menu_height = len(rows) + 5
 
@@ -108,7 +110,7 @@ def show_filter_menu(
     while True:
         menu_win.erase()
         menu_win.box()
-        menu_win.addstr(1, 2, "Filter", curses.color_pair(3) | curses.A_BOLD)
+        menu_win.addstr(1, 2, modal_title, curses.color_pair(3) | curses.A_BOLD)
         menu_win.addstr(2, 2, hint[: menu_width - 4], curses.color_pair(6))
 
         visible_rows = max(1, menu_height - rows_top - 1)

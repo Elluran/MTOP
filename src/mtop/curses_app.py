@@ -41,6 +41,47 @@ logging.basicConfig(filename="debug.log", level=logging.INFO)
 # configured yet; the choice is persisted to config.toml as ``region``.
 WORKSPACES = ["DGX2-MT", "A100-MT", "SR003", "SR004", "SR005", "SR006", "SR008"]
 
+# Rank used to sort the compact priority column meaningfully (H < M < L).
+PRIORITY_RANK = {
+    "high": 0,
+    "medium": 1,
+    "shared-medium": 1,
+    "low": 2,
+    "shared-low": 2,
+}
+
+
+def _duration_seconds(value):
+    """Parse a duration string like ``"1234s"`` into seconds for sorting."""
+    try:
+        return int(str(value).rstrip("s"))
+    except (TypeError, ValueError):
+        return 0
+
+
+# Sort keys for the "S" sort modal, one per job-table column.
+SORT_KEYS = {
+    "Job Name": lambda job: str(job.get("job_name") or "").lower(),
+    "Status": lambda job: str(
+        job.get("display_status", job.get("status") or "")
+    ).lower(),
+    "P": lambda job: PRIORITY_RANK.get(
+        (job.get("priority_class") or "").lower(), len(PRIORITY_RANK)
+    ),
+    "Description": lambda job: str(job.get("job_desc") or "").lower(),
+    "Queue": lambda job: str(job.get("queue_name") or "").lower(),
+    "Created": lambda job: str(job.get("created_dt") or ""),
+    "GPUs": lambda job: int(job.get("gpu_count") or 0),
+    "Utlz": lambda job: (
+        -1.0 if job.get("gpu_util") is None else float(job.get("gpu_util"))
+    ),
+    "Instance Type": lambda job: str(job.get("instance_type") or "").lower(),
+    "Duration": lambda job: _duration_seconds(job.get("duration")),
+}
+
+DEFAULT_SORT_COLUMN = "Created"
+DEFAULT_SORT_DESCENDING = True
+
 
 def setup_colors():
     """Initialize the shared color pairs used across the UI."""
@@ -87,7 +128,16 @@ class JobMonitor:
         self.expanded_job_names = set()
         self.job_nodes_cache = {}
         self.job_nodes_lock = threading.Lock()
-        self.sort_gpu_desc = True
+        # Sort column/direction persisted from the "S" sort modal; defaults to
+        # Created descending (newest jobs first).
+        sort_column = getattr(cfg, "sort_column", None)
+        self.sort_column = (
+            sort_column if sort_column in SORT_KEYS else DEFAULT_SORT_COLUMN
+        )
+        sort_descending = getattr(cfg, "sort_descending", None)
+        self.sort_descending = (
+            DEFAULT_SORT_DESCENDING if sort_descending is None else sort_descending
+        )
         # Occupancy of the configured queue (cfg.queue_name) on its own nodes;
         # refreshed from the rate-limited /nodes endpoint in the background.
         self.queue_occupancy = None
@@ -535,15 +585,53 @@ class JobMonitor:
         return None
 
     def sort_jobs(self, jobs):
-        reverse = self.sort_gpu_desc
+        key_fn = SORT_KEYS.get(self.sort_column, SORT_KEYS[DEFAULT_SORT_COLUMN])
         return sorted(
             jobs,
-            key=lambda job: (
-                int(job.get("gpu_count") or 0),
-                job.get("job_name") or "",
-            ),
-            reverse=reverse,
+            key=lambda job: (key_fn(job), str(job.get("job_name") or "").lower()),
+            reverse=self.sort_descending,
         )
+
+    def open_sort_menu(self):
+        """Open the sort modal: column (radio) + direction (radio), persisted."""
+        sections = [
+            ("Sort by", list(SORT_KEYS)),
+            ("Direction", ["Ascending", "Descending"]),
+        ]
+
+        def current_selection():
+            direction = "Descending" if self.sort_descending else "Ascending"
+            return {(0, self.sort_column), (1, direction)}
+
+        def apply_live(selection):
+            column = next((item for (sec, item) in selection if sec == 0), None)
+            direction = next((item for (sec, item) in selection if sec == 1), None)
+            if column in SORT_KEYS:
+                self.sort_column = column
+            if direction:
+                self.sort_descending = direction == "Descending"
+            self.jobs_data = self.sort_jobs(self.jobs_data)
+            self.selected_job = min(
+                self.selected_job,
+                max(0, len(self.jobs_data) - 1),
+            )
+            self.draw_main_screen(flush=False)
+
+        result = show_filter_menu(
+            self.stdscr,
+            sections,
+            current_selection(),
+            radio_sections={0, 1},
+            on_change=apply_live,
+            modal_title="Sort",
+        )
+        apply_live(result)
+        cfg.save(
+            sort_column=self.sort_column,
+            sort_descending=self.sort_descending,
+        )
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(200)
 
     def open_resource_view(self, mode):
         allowed_queues = set(self.visible_queues())
@@ -724,7 +812,7 @@ class JobMonitor:
         esc_hint = "Esc: clear search" if self.search_query else "Ctrl+C: quit"
         hints = (
             f"Tab filters · / search · "
-            f"</> GPU sort · ↑↓ select · N nodes · Enter · {esc_hint}"
+            f"S sort · ↑↓ select · N nodes · Enter · {esc_hint}"
         )
         row = height - 1
 
@@ -1074,10 +1162,8 @@ class JobMonitor:
                 self.stdscr.timeout(200)
             elif key in (ord("n"), ord("N")):
                 self.toggle_job_nodes()
-            elif key == ord("<"):
-                self.sort_gpu_desc = False
-            elif key == ord(">"):
-                self.sort_gpu_desc = True
+            elif key in (ord("s"), ord("S")):
+                self.open_sort_menu()
             elif key == ord("/"):
                 self.handle_search()
             elif key in (ord("2"), ord("Q")):

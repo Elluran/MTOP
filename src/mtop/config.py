@@ -61,6 +61,9 @@ class Config:
     # k8s namespace of our team's pods; used to mark foreign shared pods in the
     # report. Optional — when unset, foreign pods are not filtered out.
     workspace_ns = cfg.get("workspace_ns")
+    # Job list sorting chosen in the "S" modal: column header and direction.
+    sort_column = cfg.get("sort_column")
+    sort_descending = cfg.get("sort_descending")
 
     def save(self, **values):
         """Persist one or more keys to config.toml.

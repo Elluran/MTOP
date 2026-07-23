@@ -11,6 +11,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 - **Status, queue & allocation filtering** — Press Tab to open a modal with three sections: **Statuses** (Running, Pending, InQueue, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`), both multi-select checkboxes, plus **Allocation**, a single-select list. Enter toggles the highlighted item; Esc closes the menu with the current selection. **InQueue** is a filter for Pending jobs returned by `/awaiting-launch-resources`; the displayed API status remains Pending. **Starting** is inferred from a running pod.
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
+- **Configurable job sorting** — Press `S` to open a modal with two single-select sections: **Sort by** (one entry per table column) and **Direction** (Ascending/Descending). The job list re-sorts live while the menu is open, and the choice is persisted to `config.toml` (`sort_column`, `sort_descending`); the default is Created descending (newest first).
 - **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation and physical occupancy of the configured queue. Shared GPUs are marked as reclaimable.
 - **Nodes view (`2` / `Q`)** — Lists nodes owned by queues selected in the main Tab filter, with physical/effective GPU availability and known workspace workloads. Tab/F filters all/used/full/partial/free, workload type and queue; Enter opens node details.
 - **Jupyter view (`3`)** — Lists Jupyter servers from queues selected in the main Tab filter, with status, node, GPU, owner and age.
@@ -31,7 +32,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ```
 mtop/
 ├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
-├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name (+ optional shared_queue, gpu_per_node, workspace_ns)
+├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending (+ optional shared_queue, gpu_per_node, workspace_ns)
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
@@ -49,7 +50,7 @@ mtop/
     └── ui/                 # Curses UI components
         ├── job_list.py     # Renders the scrollable job table
         ├── action_menu.py  # Per-job action menu and stop confirmation
-        ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio)
+        ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio); also reused (all-radio) for the `S` sort menu
         ├── workspace_menu.py  # First-launch workspace (region) picker
         ├── logs_screen.py  # Scrollable log viewer
         ├── resource_screen.py  # Nodes/Jupyter views and details
@@ -71,6 +72,7 @@ mtop/
 | Enter | Open action menu for selected job |
 | `N` | Independently expand/collapse assigned nodes below selected jobs |
 | Tab | Open filter menu (statuses & queues multi-select; allocation single-select) |
+| `S` | Open sort menu (column single-select; ascending/descending) — persisted to config |
 | `/` | Search / filter |
 | `1` | Jobs view |
 | `2` / `Q` | Nodes view |
