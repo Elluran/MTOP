@@ -28,7 +28,7 @@ from mtop.cloud.monitoring import (
 from .config import CREDS_MISSING_MSG, config as cfg
 from mtop.clipboard import copy_to_clipboard
 from mtop.utils import reset_cached
-from mtop.ui.job_list import draw_job_list
+from mtop.ui.job_list import ALL_COLUMNS, draw_job_list, resolve_columns
 from mtop.ui.mouse import (
     enable_mouse,
     is_left_click,
@@ -144,6 +144,9 @@ class JobMonitor:
         self.sort_descending = (
             DEFAULT_SORT_DESCENDING if sort_descending is None else sort_descending
         )
+        # Visible job-table columns persisted from the "C" columns modal;
+        # defaults to all columns. Also limits the "S" sort menu variants.
+        self.visible_columns = resolve_columns(getattr(cfg, "columns", None))
         # Occupancy of the configured queue (cfg.queue_name) on its own nodes;
         # refreshed from the rate-limited /nodes endpoint in the background.
         self.queue_occupancy = None
@@ -606,9 +609,13 @@ class JobMonitor:
         )
 
     def open_sort_menu(self):
-        """Open the sort modal: column (radio) + direction (radio), persisted."""
+        """Open the sort modal: column (radio) + direction (radio), persisted.
+
+        Only the currently visible columns (see the "C" columns modal) are
+        offered as sort variants.
+        """
         sections = [
-            ("Sort by", list(SORT_KEYS)),
+            ("Sort by", list(self.visible_columns)),
             ("Direction", ["Ascending", "Descending"]),
         ]
 
@@ -643,6 +650,35 @@ class JobMonitor:
             sort_column=self.sort_column,
             sort_descending=self.sort_descending,
         )
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(200)
+
+    def open_columns_menu(self):
+        """Open the columns modal: multi-select of job-table columns.
+
+        The table re-renders live while the menu is open, and the choice is
+        persisted to config.toml (``columns``). An empty selection is ignored
+        so at least one column always stays visible.
+        """
+        sections = [("Columns", list(ALL_COLUMNS))]
+        selected = {(0, c) for c in self.visible_columns}
+
+        def apply_live(selection):
+            chosen = {item for (sec, item) in selection if sec == 0}
+            if not chosen:
+                return
+            self.visible_columns = [c for c in ALL_COLUMNS if c in chosen]
+            self.draw_main_screen(flush=False)
+
+        result = show_filter_menu(
+            self.stdscr,
+            sections,
+            selected,
+            on_change=apply_live,
+            modal_title="Columns",
+        )
+        apply_live(result)
+        cfg.save(columns=list(self.visible_columns))
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
 
@@ -825,7 +861,7 @@ class JobMonitor:
         esc_hint = "Esc: clear search" if self.search_query else "Ctrl+C: quit"
         hints = (
             f"Tab filters · / search · "
-            f"S sort · ↑↓ select · N nodes · Enter · {esc_hint}"
+            f"S sort · C columns · ↑↓ select · N nodes · Enter · {esc_hint}"
         )
         if self.notice_text and time.monotonic() < self.notice_until:
             hints = self.notice_text
@@ -1017,6 +1053,7 @@ class JobMonitor:
                 self.scroll_offset,
                 self.expanded_job_names,
                 node_states,
+                columns=self.visible_columns,
             )
             self.draw_footer()
 
@@ -1215,6 +1252,8 @@ class JobMonitor:
                 self.toggle_job_nodes()
             elif key in (ord("s"), ord("S")):
                 self.open_sort_menu()
+            elif key in (ord("c"), ord("C")):
+                self.open_columns_menu()
             elif key == ord("/"):
                 self.handle_search()
             elif key in (ord("2"), ord("Q")):

@@ -12,7 +12,8 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
 - **Click to copy job names** — Left-clicking a **Job Name** cell copies the full job name to the local clipboard via the terminal's OSC 52 escape, so it works over SSH (inside tmux it requires `set -g set-clipboard on`); a transient footer notice confirms the copy.
-- **Configurable job sorting** — Press `S` to open a modal with two single-select sections: **Sort by** (one entry per table column) and **Direction** (Ascending/Descending). The job list re-sorts live while the menu is open, and the choice is persisted to `config.toml` (`sort_column`, `sort_descending`); the default is Created descending (newest first).
+- **Configurable job sorting** — Press `S` to open a modal with two single-select sections: **Sort by** (one entry per *visible* table column, see below) and **Direction** (Ascending/Descending). The job list re-sorts live while the menu is open, and the choice is persisted to `config.toml` (`sort_column`, `sort_descending`); the default is Created descending (newest first). Sorting by a column that was later hidden keeps working; it just isn't listed in the modal.
+- **Configurable columns** — Press `C` to open a modal multi-select of the job-table columns (`ALL_COLUMNS` in `ui/job_list.py`). The table re-renders live while the menu is open; the choice is persisted to `config.toml` (`columns`, canonical order) and limits the variants in the `S` sort menu. An empty selection is ignored so at least one column always stays visible; hiding **Job Name** disables click-to-copy.
 - **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation and physical occupancy of the configured queue. Shared GPUs are marked as reclaimable.
 - **Nodes view (`2` / `Q`)** — Lists nodes owned by queues selected in the main Tab filter, with physical/effective GPU availability and known workspace workloads. Tab/F filters all/used/full/partial/free, workload type and queue; Enter opens node details.
 - **Jupyter view (`3`)** — Lists Jupyter servers from queues selected in the main Tab filter, with status, node, GPU, owner and age.
@@ -33,7 +34,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ```
 mtop/
 ├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
-├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending (+ optional shared_queue, gpu_per_node, workspace_ns)
+├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns (+ optional shared_queue, gpu_per_node, workspace_ns)
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
@@ -53,7 +54,7 @@ mtop/
         ├── job_list.py     # Renders the scrollable job table; returns row spans for click hit-testing
         ├── mouse.py        # Mouse wheel + click helpers
         ├── action_menu.py  # Per-job action menu and stop confirmation
-        ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio); also reused (all-radio) for the `S` sort menu
+        ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio); also reused (all-radio) for the `S` sort menu and (all-checkbox) for the `C` columns menu
         ├── workspace_menu.py  # First-launch workspace (region) picker
         ├── logs_screen.py  # Scrollable log viewer
         ├── resource_screen.py  # Nodes/Jupyter views and details
@@ -76,7 +77,8 @@ mtop/
 | Enter | Open action menu for selected job |
 | `N` | Independently expand/collapse assigned nodes below selected jobs |
 | Tab | Open filter menu (statuses & queues multi-select; allocation single-select) |
-| `S` | Open sort menu (column single-select; ascending/descending) — persisted to config |
+| `S` | Open sort menu (column single-select among visible columns; ascending/descending) — persisted to config |
+| `C` | Open columns menu (multi-select of visible table columns) — persisted to config |
 | `/` | Search / filter |
 | `1` | Jobs view |
 | `2` / `Q` | Nodes view |

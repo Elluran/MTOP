@@ -62,6 +62,33 @@ def get_priority_color(symbol, is_selected, default):
 
 MIN_TABLE_HEIGHT = 4
 
+# Canonical ordered list of all job-table columns. The "C" columns modal and
+# the "S" sort modal both derive their variants from this list.
+ALL_COLUMNS = [
+    "Job Name",
+    "Status",
+    "P",
+    "Description",
+    "Queue",
+    "Created",
+    "GPUs",
+    "Utlz",
+    "Instance Type",
+    "Duration",
+]
+
+
+def resolve_columns(columns):
+    """Normalize a column selection against ALL_COLUMNS.
+
+    Unknown names are dropped and the result is returned in canonical table
+    order; ``None`` or an empty/fully-invalid selection means "all columns".
+    """
+    if not columns:
+        return list(ALL_COLUMNS)
+    chosen = [name for name in ALL_COLUMNS if name in set(columns)]
+    return chosen or list(ALL_COLUMNS)
+
 
 def table_fits(width, height, headers, col_widths):
     total_width = sum(col_widths[header] for header in headers) + len(headers) - 1
@@ -201,30 +228,23 @@ def draw_job_list(
     scroll_offset,
     expanded_job_names=None,
     node_states=None,
+    columns=None,
 ):
     """Draw the list of jobs.
+
+    ``columns`` selects which table columns are shown (subset of
+    ``ALL_COLUMNS``); ``None`` or an empty selection shows all of them.
 
     Returns ``(name_col_width, spans)`` for mouse hit-testing: ``spans`` is a
     list of ``(job_name, first_row, last_row)`` in window coordinates, one per
     drawn job, and ``name_col_width`` is the width of the Job Name column
-    (which starts at x=0).
+    (which starts at x=0). ``name_col_width`` is 0 when Job Name is hidden.
     """
     height, width = stdscr.getmaxyx()
     current_row = 0
 
-    # Column headers
-    headers = [
-        "Job Name",
-        "Status",
-        "P",
-        "Description",
-        "Queue",
-        "Created",
-        "GPUs",
-        "Utlz",
-        "Instance Type",
-        "Duration",
-    ]
+    # Column headers, limited to the user's visible selection.
+    headers = resolve_columns(columns)
 
     header_to_data_key = {
         "Job Name": "job_name",
@@ -267,27 +287,38 @@ def draw_job_list(
         "Utlz": 4,  # GPU utilization % over the last hour
         "Duration": 8,  # Duration - "00:03:42" needs 8, could be longer for days
     }
+    fixed_widths = {h: w for h, w in fixed_widths.items() if h in headers}
 
     # Calculate remaining width for Job Name and Description
     fixed_total = sum(fixed_widths.values())
     remaining_width = usable_width - fixed_total
 
     if remaining_width < 25:
-        fixed_widths["Queue"] = min(fixed_widths["Queue"], 10)
-        fixed_widths["Instance Type"] = 7
+        if "Queue" in fixed_widths:
+            fixed_widths["Queue"] = min(fixed_widths["Queue"], 10)
+        if "Instance Type" in fixed_widths:
+            fixed_widths["Instance Type"] = 7
         fixed_total = sum(fixed_widths.values())
         remaining_width = usable_width - fixed_total
     elif remaining_width < 100:
-        fixed_widths["Instance Type"] = 14
-        fixed_total = sum(fixed_widths.values())
-        remaining_width = usable_width - fixed_total
+        if "Instance Type" in fixed_widths:
+            fixed_widths["Instance Type"] = 14
+            fixed_total = sum(fixed_widths.values())
+            remaining_width = usable_width - fixed_total
 
-    job_name_width = min(max(20, remaining_width * 55 // 100), 47)
-    description_width = max(12, remaining_width - job_name_width)
-
+    # Job Name and Description share the remaining width; a hidden one yields
+    # its share to the other.
     col_widths = dict(**fixed_widths)
-    col_widths["Job Name"] = job_name_width
-    col_widths["Description"] = description_width
+    job_name_width = 0
+    if "Job Name" in headers and "Description" in headers:
+        job_name_width = min(max(20, remaining_width * 55 // 100), 47)
+        col_widths["Job Name"] = job_name_width
+        col_widths["Description"] = max(12, remaining_width - job_name_width)
+    elif "Job Name" in headers:
+        job_name_width = max(20, remaining_width)
+        col_widths["Job Name"] = job_name_width
+    elif "Description" in headers:
+        col_widths["Description"] = max(12, remaining_width)
 
     spans = []
     if not table_fits(available_width, height, headers, col_widths):

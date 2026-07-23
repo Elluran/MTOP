@@ -64,6 +64,9 @@ class Config:
     # Job list sorting chosen in the "S" modal: column header and direction.
     sort_column = cfg.get("sort_column")
     sort_descending = cfg.get("sort_descending")
+    # Visible job-table columns chosen in the "C" modal (subset of ALL_COLUMNS
+    # in ui/job_list.py); None means all columns are shown.
+    columns = cfg.get("columns")
 
     def save(self, **values):
         """Persist one or more keys to config.toml.

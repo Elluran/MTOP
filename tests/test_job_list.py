@@ -1,10 +1,12 @@
 import unittest
 
 from mtop.ui.job_list import (
+    ALL_COLUMNS,
     format_created_dt,
     format_gpu_util,
     node_tree_lines,
     priority_symbol,
+    resolve_columns,
     seconds_to_dhm,
     table_fits,
 )
@@ -94,6 +96,21 @@ class JobListTest(unittest.TestCase):
         self.assertTrue(table_fits(20, 10, headers, col_widths))
         self.assertFalse(table_fits(5, 10, headers, col_widths))
         self.assertFalse(table_fits(20, 3, headers, col_widths))
+
+    def test_resolve_columns_defaults_to_all(self):
+        self.assertEqual(resolve_columns(None), ALL_COLUMNS)
+        self.assertEqual(resolve_columns([]), ALL_COLUMNS)
+        self.assertEqual(resolve_columns(["Bogus"]), ALL_COLUMNS)
+
+    def test_resolve_columns_filters_and_orders(self):
+        self.assertEqual(
+            resolve_columns(["Queue", "Job Name", "Bogus"]),
+            ["Job Name", "Queue"],
+        )
+        self.assertEqual(
+            resolve_columns(list(reversed(ALL_COLUMNS))),
+            ALL_COLUMNS,
+        )
 
 
 if __name__ == "__main__":
