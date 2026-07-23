@@ -202,7 +202,13 @@ def draw_job_list(
     expanded_job_names=None,
     node_states=None,
 ):
-    """Draw the list of jobs."""
+    """Draw the list of jobs.
+
+    Returns ``(name_col_width, spans)`` for mouse hit-testing: ``spans`` is a
+    list of ``(job_name, first_row, last_row)`` in window coordinates, one per
+    drawn job, and ``name_col_width`` is the width of the Job Name column
+    (which starts at x=0).
+    """
     height, width = stdscr.getmaxyx()
     current_row = 0
 
@@ -283,9 +289,10 @@ def draw_job_list(
     col_widths["Job Name"] = job_name_width
     col_widths["Description"] = description_width
 
+    spans = []
     if not table_fits(available_width, height, headers, col_widths):
         draw_terminal_too_small(stdscr)
-        return
+        return job_name_width, spans
 
     try:
         current_row = draw_header(
@@ -293,7 +300,7 @@ def draw_job_list(
         )
     except curses.error:
         draw_terminal_too_small(stdscr)
-        return
+        return job_name_width, spans
 
     # Calculate how many rows each job might need (for wrapping)
 
@@ -343,7 +350,7 @@ def draw_job_list(
     current_row = current_row + 2
 
     if len(job_display_data) == 0:
-        return
+        return job_name_width, spans
 
     required_lines = (
         job_display_data[selected_job][1]
@@ -367,6 +374,7 @@ def draw_job_list(
         #     break
 
         wrapped_columns, max_lines, tree_lines = job_display_data[job_idx]
+        job_top = current_row
 
         # Check if we have enough space for this job's rows
         lines_left = max(height - current_row, 0)
@@ -468,6 +476,13 @@ def draw_job_list(
 
         total_lines = max_lines + len(tree_lines)
         if total_lines != 0:
+            spans.append(
+                (
+                    jobs_data[job_idx].get("job_name"),
+                    job_top,
+                    job_top + total_lines - 1,
+                )
+            )
             try:
                 stdscr.addstr(
                     current_row + total_lines,
@@ -479,4 +494,4 @@ def draw_job_list(
                 pass
             current_row += total_lines + 1
 
-    # breakpoint()
+    return job_name_width, spans

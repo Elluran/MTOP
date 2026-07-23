@@ -26,9 +26,15 @@ from mtop.cloud.monitoring import (
 )
 
 from .config import CREDS_MISSING_MSG, config as cfg
+from mtop.clipboard import copy_to_clipboard
 from mtop.utils import reset_cached
 from mtop.ui.job_list import draw_job_list
-from mtop.ui.mouse import enable_mouse, wheel_direction
+from mtop.ui.mouse import (
+    enable_mouse,
+    is_left_click,
+    mouse_event,
+    wheel_direction,
+)
 from mtop.ui.notifications import show_notification
 from mtop.ui.action_menu import show_action_menu
 from mtop.ui.status_filter_menu import show_filter_menu
@@ -152,6 +158,13 @@ class JobMonitor:
             jobs_y,
             0,
         )
+        # Click-to-copy hit-testing: Job Name column width and the row spans
+        # (in jobs_window coordinates) recorded by the last draw_job_list.
+        self.job_name_col_width = 0
+        self.job_row_spans = []
+        # Transient footer notice (e.g. "Copied: <job>") with an expiry.
+        self.notice_text = None
+        self.notice_until = 0.0
         # Static prefix stays put; only the suffix is typed out on startup.
         # The reveal counter is advanced by a background thread so the typing
         # animation runs in parallel with the (potentially blocking) job fetch
@@ -814,6 +827,8 @@ class JobMonitor:
             f"Tab filters · / search · "
             f"S sort · ↑↓ select · N nodes · Enter · {esc_hint}"
         )
+        if self.notice_text and time.monotonic() < self.notice_until:
+            hints = self.notice_text
         row = height - 1
 
         # Tabs panel in the bottom-left corner.
@@ -957,6 +972,31 @@ class JobMonitor:
             text = f"Fetching {queue_name} queue usage"
             self.stdscr.addstr(5, 1, (text + dots)[: width - 2], curses.color_pair(2))
 
+    def set_notice(self, text, seconds=2.0):
+        """Show a transient message in the footer for ``seconds``."""
+        self.notice_text = text
+        self.notice_until = time.monotonic() + seconds
+
+    def copy_job_name_at(self, x, y):
+        """Copy the job name under a left-click at screen coords (x, y).
+
+        Uses the layout recorded by the last draw_job_list call: the click
+        has to land inside the Job Name column of a drawn job row.
+        """
+        win_y, win_x = self.jobs_window.getbegyx()
+        col = x - win_x
+        row = y - win_y
+        if not 0 <= col < self.job_name_col_width:
+            return
+        for job_name, first_row, last_row in self.job_row_spans:
+            if first_row <= row <= last_row and job_name:
+                if copy_to_clipboard(str(job_name)):
+                    self.set_notice(f"Copied: {job_name}")
+                else:
+                    self.set_notice("Copy failed: no clipboard terminal")
+                self.draw_main_screen()
+                return
+
     def draw_main_screen(self, flush=True):
         """Draw the main screen with job list."""
         with self.screen_lock:
@@ -969,7 +1009,7 @@ class JobMonitor:
                     job_name: dict(self.job_nodes_cache.get(job_name, {}))
                     for job_name in self.expanded_job_names
                 }
-            draw_job_list(
+            self.job_name_col_width, self.job_row_spans = draw_job_list(
                 self.jobs_window,
                 self.jobs_data,
                 self.selected_job,
@@ -1140,13 +1180,20 @@ class JobMonitor:
                 self.prev_selected = self.selected_job
                 self.selected_job += 1
             elif key == curses.KEY_MOUSE:
-                direction = wheel_direction()
+                event = mouse_event()
+                direction = wheel_direction(event)
                 if direction < 0 and self.selected_job > 0:
                     self.prev_selected = self.selected_job
                     self.selected_job -= 1
                 elif direction > 0 and self.selected_job < len(self.jobs_data) - 1:
                     self.prev_selected = self.selected_job
                     self.selected_job += 1
+                elif (
+                    direction == 0
+                    and event is not None
+                    and is_left_click(event[2])
+                ):
+                    self.copy_job_name_at(event[0], event[1])
             elif key in (ord("\n"), curses.KEY_ENTER) and self.jobs_data:
                 job_name = self.jobs_data[self.selected_job].get("job_name")
                 if job_name:

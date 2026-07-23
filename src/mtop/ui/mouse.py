@@ -1,8 +1,9 @@
-"""Shared mouse-wheel helpers for the curses UI.
+"""Shared mouse helpers for the curses UI.
 
 Enabling wheel events and decoding their direction is fiddly across ncurses
 builds (``BUTTON5_PRESSED`` and the wheel bits are not always defined), so the
-logic lives here and is reused by every scrollable screen.
+logic lives here and is reused by every scrollable screen. The click helpers
+support click-to-copy in the job table.
 """
 
 import curses
@@ -28,18 +29,40 @@ def enable_mouse():
         pass
 
 
-def wheel_direction():
-    """Return -1 for a wheel-up event, +1 for wheel-down, else 0.
+def mouse_event():
+    """Return ``(x, y, bstate)`` for the queued mouse event, or ``None``.
 
     Call right after ``getch()`` returns ``curses.KEY_MOUSE``. Consumes the
-    queued mouse event via ``getmouse``.
+    queued mouse event via ``getmouse`` — call exactly one of this or
+    ``wheel_direction`` (without arguments) per ``KEY_MOUSE``.
     """
     try:
-        _, _, _, _, bstate = curses.getmouse()
+        _, x, y, _, bstate = curses.getmouse()
     except curses.error:
+        return None
+    return x, y, bstate
+
+
+def wheel_direction(event=None):
+    """Return -1 for a wheel-up event, +1 for wheel-down, else 0.
+
+    ``event`` may be an ``(x, y, bstate)`` tuple already obtained from
+    ``mouse_event``; when omitted, the queued mouse event is consumed via
+    ``mouse_event`` (call right after ``getch()`` returns
+    ``curses.KEY_MOUSE``).
+    """
+    if event is None:
+        event = mouse_event()
+    if event is None:
         return 0
+    _, _, bstate = event
     if bstate & curses.BUTTON4_PRESSED:
         return -1
     if bstate & _BUTTON5_PRESSED:
         return 1
     return 0
+
+
+def is_left_click(bstate):
+    """True when ``bstate`` reports a left-button press or click."""
+    return bool(bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED))
