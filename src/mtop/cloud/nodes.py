@@ -176,7 +176,11 @@ def _workload(item: dict, kind: str, queue_name: str) -> dict:
         "node": item.get("node_name"),
         "queue": item.get("queue_name") or queue_name,
         "gpu": gpu_of(item),
-        "user": item.get("user_email") or item.get("author") or "—",
+        "user": (
+            (item.get("user_email") or item.get("author") or "—")
+            if kind == "Jupyter"
+            else None
+        ),
         "status": item.get("status") or "—",
         "description": (
             item.get("description")
@@ -525,7 +529,11 @@ def collect_free_nodes_report(
                     {
                         "task": task_name(p),
                         "gpu": gpu_of(p),
-                        "user": p.get("user_email"),
+                        "user": (
+                            p.get("user_email") or "unknown"
+                            if p.get("id") in notebook_ids
+                            else None
+                        ),
                         "status": p.get("status"),
                         "foreign": (
                             bool(workspace_ns)
@@ -539,7 +547,11 @@ def collect_free_nodes_report(
                     {
                         "task": task_name(p),
                         "gpu": gpu_of(p),
-                        "user": p.get("user_email"),
+                        "user": (
+                            p.get("user_email") or "unknown"
+                            if p.get("id") in notebook_ids
+                            else None
+                        ),
                         "status": p.get("status"),
                         "is_notebook": p.get("id") in notebook_ids,
                     }

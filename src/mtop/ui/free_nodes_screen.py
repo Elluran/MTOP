@@ -41,13 +41,15 @@ def _build_report_lines(data: dict, job_labels=None) -> list[tuple[str, int]]:
     own_busy_gpu = sum(row["own_used"] for row in rows)
 
     # Width of the user column across every pod shown, so task names line up.
+    # Only notebook pods carry a user; jobs don't display one.
     displayed_pods = []
     for row in rows:
         displayed_pods.extend(row["own_pods"])
         displayed_pods.extend(p for p in row["shared_pods"] if not p.get("foreign"))
-    user_w = max((len(_pod_user(p)) for p in displayed_pods), default=0)
-    # Tighten the gap between the user and the task name.
-    user_w = max(0, user_w - 6)
+    user_w = max(
+        (len(_pod_user(p)) for p in displayed_pods if p.get("is_notebook")),
+        default=0,
+    )
 
     head = curses.color_pair(3)
     info = curses.color_pair(6)
@@ -119,13 +121,15 @@ def _pod_desc(pod: dict, job_labels) -> str:
 
 
 def _pod_user(pod: dict) -> str:
-    return str(pod.get("user") or "—")
+    return str(pod.get("user") or "")
 
 
 def _fmt_pod(pod: dict, user_w: int = 0, desc: str = "") -> str:
     suffix = f"  {desc}" if desc else ""
+    user = _pod_user(pod)
+    user_col = f"{user.ljust(user_w)}  " if user or user_w else ""
     return (
-        f"      {pod['gpu']} GPU  {_pod_user(pod).ljust(user_w)}  "
+        f"      {pod['gpu']} GPU  {user_col}"
         f"{pod.get('task')}{_kind(pod)}{suffix}"
     )
 

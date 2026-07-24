@@ -107,7 +107,7 @@ Base URL: [https://api.ai.cloud.ru](https://api.ai.cloud.ru)
 | `GET /public/v2/allocations/{allocation_id}/resources_status` | Allocation GPU occupancy bar (`cloud/allocations.py`) |
 | `GET /public/v2/allocations/{allocation_id}/nodes` | Nodes (owner queue + `resource_usage`) for the queue occupancy bar & free-nodes report (`cloud/nodes.py`). **Workspace-wide daily quota (~10000/day)** — fetched sparingly |
 | `GET /public/v2/queues/?allocation_id=...` | Resolve queue ids by name (`cloud/nodes.py`) |
-| `GET /public/v2/queues/{queue_id}/pods` | Pods of a queue (`node_name`, `limits.gpu`, `user_email`, ...) for occupancy (`cloud/nodes.py`) |
+| `GET /public/v2/queues/{queue_id}/pods` | Pods of a queue (`node_name`, `limits.gpu`, `user_email`, ...) for occupancy (`cloud/nodes.py`); `user_email` is shown only for Jupyter servers — jobs display no user |
 | `GET /public/v2/queues/{queue_id}/notebooks` | Jupyter servers of a queue, to tag notebook tasks in the report (`cloud/nodes.py`) |
 | `GET /public/v2/queues/{queue_id}/jobs` | Job priorities for the main table |
 

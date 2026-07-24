@@ -96,7 +96,7 @@ def _filter_nodes(rows, query, occupancy, kind, queue):
             [row["node"], row["queue"]]
             + [
                 f"{item.get('display_task', item['task'])} "
-                f"{item['user']} {item['kind']}"
+                f"{item.get('user') or ''} {item['kind']}"
                 for item in workloads
             ]
         ).lower()
@@ -419,9 +419,10 @@ def _show_node_details(stdscr, row):
     ]
     for item in row["workloads"]:
         task = item.get("display_task", item["task"])
+        user = f"{item['user']}  " if item.get("user") else ""
         lines.append(
             f"{item['kind']:<7} {item['gpu']} GPU  {task}  "
-            f"{item['user']}  [{item['status']}]  {item['queue']}"
+            f"{user}[{item['status']}]  {item['queue']}"
         )
     if row.get("external_gpu"):
         lines.append(f"Other/external pods: {row['external_gpu']} GPU")
