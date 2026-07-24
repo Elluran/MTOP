@@ -1,10 +1,10 @@
-"""Scrollable free-nodes report screen (opened with "Q").
+"""Scrollable free-nodes report (the Queue tab).
 
 Shows the same overview as ``allocation_monitoring/free_nodes_report.py`` for
 the configured queue: allocation, queue, node count, GPUs available (with
 shared eviction) and, per node grouped by occupancy, the tasks running on it.
 
-The node data is fetched exactly once, when the screen is opened.
+The node data is fetched exactly once, when the tab is opened.
 """
 from __future__ import annotations
 
@@ -14,14 +14,20 @@ from collections import defaultdict
 import requests
 
 from mtop.cloud import nodes
+from mtop.ui.mouse import wheel_direction
+from mtop.ui.tabs import draw_tabs
 
 
 def _kind(pod: dict) -> str:
     return " (Jupyter Server)" if pod.get("is_notebook") else ""
 
 
-def _build_report_lines(data: dict) -> list[tuple[str, int]]:
-    """Turn a collect() result into (text, color_pair) lines for rendering."""
+def _build_report_lines(data: dict, job_labels=None) -> list[tuple[str, int]]:
+    """Turn a collect() result into (text, color_pair) lines for rendering.
+
+    ``job_labels`` maps job name -> description (as in the Nodes view); when
+    a pod's task has a description it is shown right after the task name.
+    """
     gpn = data["gpu_per_node"]
     rows = data["rows"]
 
@@ -92,28 +98,38 @@ def _build_report_lines(data: dict) -> list[tuple[str, int]]:
         for row in group:
             lines.append((f"   {row['node']}", normal))
             for pod in row["own_pods"]:
-                lines.append((_fmt_pod(pod, user_w), dim))
+                lines.append((_fmt_pod(pod, user_w, _pod_desc(pod, job_labels)), dim))
             # Only our own shared pods; foreign ones get evicted anyway.
             for pod in row["shared_pods"]:
                 if not pod.get("foreign"):
-                    lines.append((_fmt_pod(pod, user_w), dim))
+                    lines.append((_fmt_pod(pod, user_w, _pod_desc(pod, job_labels)), dim))
         lines.append(("", normal))
 
     return lines
+
+
+def _pod_desc(pod: dict, job_labels) -> str:
+    """Description for a pod's task, or "" when unknown/same as the name."""
+    if not job_labels:
+        return ""
+    task = pod.get("task")
+    desc = job_labels.get(task)
+    return desc if desc and desc != task else ""
 
 
 def _pod_user(pod: dict) -> str:
     return str(pod.get("user") or "—")
 
 
-def _fmt_pod(pod: dict, user_w: int = 0) -> str:
+def _fmt_pod(pod: dict, user_w: int = 0, desc: str = "") -> str:
+    suffix = f"  {desc}" if desc else ""
     return (
         f"      {pod['gpu']} GPU  {_pod_user(pod).ljust(user_w)}  "
-        f"{pod.get('task')}{_kind(pod)}"
+        f"{pod.get('task')}{_kind(pod)}{suffix}"
     )
 
 
-def _fetch_report_lines(queue_name, shared_queue_name, allocation_name):
+def _fetch_report_lines(queue_name, shared_queue_name, allocation_name, job_labels=None):
     """Fetch node data once and return (lines, ok)."""
     err = curses.color_pair(5)
     try:
@@ -146,16 +162,22 @@ def _fetch_report_lines(queue_name, shared_queue_name, allocation_name):
     except requests.exceptions.RequestException as exc:
         return ([(f"Failed to load node report: {exc}", err)], False)
 
-    return (_build_report_lines(data), True)
+    return (_build_report_lines(data, job_labels), True)
 
 
 def show_free_nodes_screen(
     stdscr,
-    queue_name: str,
+    queue_name: str | None,
     shared_queue_name: str = "shared",
     allocation_name: str | None = None,
+    job_labels=None,
 ):
-    """Show the scrollable free-nodes report for ``queue_name``."""
+    """Show the scrollable free-nodes report for ``queue_name``.
+
+    ``job_labels`` maps job name -> description, shown right after the task
+    name. Returns the key of the tab to switch to ("jobs", "jupyter",
+    "nodes", "settings") or "quit".
+    """
     height, width = stdscr.getmaxyx()
 
     if not queue_name:
@@ -171,7 +193,7 @@ def show_free_nodes_screen(
         stdscr.addstr(0, 0, loading[: width - 1], curses.color_pair(3) | curses.A_BOLD)
         stdscr.refresh()
         report_lines, _ = _fetch_report_lines(
-            queue_name, shared_queue_name, allocation_name
+            queue_name, shared_queue_name, allocation_name, job_labels
         )
 
     stdscr.keypad(True)
@@ -186,10 +208,7 @@ def show_free_nodes_screen(
         max_scroll = max(0, len(report_lines) - visible_lines)
         scroll_pos = min(scroll_pos, max_scroll)
 
-        header = (
-            "Free Nodes Report - ↑↓ scroll, PgUp/PgDn page, "
-            "Home/End top/bottom, ESC/Q close"
-        )
+        header = "Free Nodes Report - ↑↓ scroll, PgUp/PgDn page, Home/End top/bottom"
         stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD)
         stdscr.addstr(1, 0, "─" * (width - 1), curses.color_pair(3))
 
@@ -204,24 +223,54 @@ def show_free_nodes_screen(
                 except curses.error:
                     pass
 
+        # Tabs panel in the bottom-left corner, matching the other views.
+        row = height - 1
+        tabs_end = draw_tabs(stdscr, row, active="queue")
         footer = (
             f"Line {scroll_pos + 1}-"
             f"{min(scroll_pos + visible_lines, len(report_lines))} "
             f"of {len(report_lines)}"
         )
-        try:
-            stdscr.addstr(height - 1, 1, footer[: width - 2], curses.color_pair(6))
-        except curses.error:
-            pass
+        footer_x = tabs_end + 2
+        if footer_x < width - 1:
+            try:
+                stdscr.addstr(
+                    row,
+                    footer_x,
+                    footer[: max(0, width - 1 - footer_x)],
+                    curses.color_pair(6),
+                )
+            except curses.error:
+                pass
 
+        stdscr.refresh()
         key = stdscr.getch()
 
-        if key in (27, ord("Q")):
+        if key == 3:  # Ctrl+C
+            destination = "quit"
             break
-        elif key == curses.KEY_UP and scroll_pos > 0:
+        if key == 27 or key == ord("1"):
+            destination = "jobs"
+            break
+        if key == ord("3"):
+            destination = "jupyter"
+            break
+        if key == ord("4"):
+            destination = "nodes"
+            break
+        if key == ord("5"):
+            destination = "settings"
+            break
+        if key == curses.KEY_UP and scroll_pos > 0:
             scroll_pos -= 1
         elif key == curses.KEY_DOWN and scroll_pos < max_scroll:
             scroll_pos += 1
+        elif key == curses.KEY_MOUSE:
+            direction = wheel_direction()
+            if direction < 0:
+                scroll_pos = max(0, scroll_pos - 3)
+            elif direction > 0:
+                scroll_pos = min(max_scroll, scroll_pos + 3)
         elif key == curses.KEY_PPAGE:
             scroll_pos = max(0, scroll_pos - visible_lines)
         elif key == curses.KEY_NPAGE:
@@ -233,3 +282,4 @@ def show_free_nodes_screen(
 
     stdscr.erase()
     stdscr.timeout(200)
+    return destination

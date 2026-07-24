@@ -6,7 +6,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 
 ## Features
 
-- **Workspace, allocation & queue selection on startup** — If no workspace is set in `config.toml` (`region` empty/missing), MTOP shows a blocking single-select menu on launch to choose one of `DGX2-MT`, `A100-MT`, `SR003`, `SR004`, `SR005`, `SR006`, or `SR008`; the choice is persisted as `region`. If `allocation_id` is also missing, a second single-select menu follows (after workspace selection) listing allocations the workspace can access (from `workspace_access` on `/v2/allocations`); the choice is persisted as `allocation_id`, and `region` is updated to the allocation's `region_key` when present. If `queue_name` is missing, a third single-select menu follows listing the allocation's queues that own at least one node (from `/v2/allocations/{id}/nodes`; queues with no nodes such as the pre-emptible `shared` overlay are excluded); the choice is persisted as `queue_name`. Each prompt appears only until its value is configured; Esc/Ctrl+C at any prompt exits. After launch, the same workspace/allocation/queue choices can be changed at any time from the **Settings tab** (`4`).
+- **Workspace, allocation & queue selection on startup** — If no workspace is set in `config.toml` (`region` empty/missing), MTOP shows a blocking single-select menu on launch to choose one of `DGX2-MT`, `A100-MT`, `SR003`, `SR004`, `SR005`, `SR006`, or `SR008`; the choice is persisted as `region`. If `allocation_id` is also missing, a second single-select menu follows (after workspace selection) listing allocations the workspace can access (from `workspace_access` on `/v2/allocations`); the choice is persisted as `allocation_id`, and `region` is updated to the allocation's `region_key` when present. If `queue_name` is missing, a third single-select menu follows listing the allocation's queues that own at least one node (from `/v2/allocations/{id}/nodes`; queues with no nodes such as the pre-emptible `shared` overlay are excluded); the choice is persisted as `queue_name`. Each prompt appears only until its value is configured; Esc/Ctrl+C at any prompt exits. After launch, the same workspace/allocation/queue choices can be changed at any time from the **Settings tab** (`5`).
 - **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, queue, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**Utlz**), instance type, and duration. The **Status**, **Queue**, and **P** (priority) columns are sized to just fit their longest value (never narrower than their header). Priorities are joined from `/v2/queues/{queue_id}/jobs`, because `ListJobsItem` does not expose them.
 - **Status, queue & allocation filtering** — Press Tab to open a modal with three sections: **Statuses** (Running, Pending, InQueue, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`), both multi-select checkboxes, plus **Allocation**, a single-select list. Enter toggles the highlighted item; Esc closes the menu with the current selection. **InQueue** is a filter for Pending jobs returned by `/awaiting-launch-resources`; the displayed API status remains Pending. **Starting** is inferred from a running pod.
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
@@ -15,9 +15,10 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 - **Configurable job sorting** — Press `S` to open a modal with two single-select sections: **Sort by** (one entry per *visible* table column, see below) and **Direction** (Ascending/Descending). The job list re-sorts live while the menu is open, and the choice is persisted to `config.toml` (`sort_column`, `sort_descending`); the default is Created descending (newest first). Sorting by a column that was later hidden keeps working; it just isn't listed in the modal.
 - **Configurable columns** — Press `C` to open a modal multi-select of the job-table columns (`ALL_COLUMNS` in `ui/job_list.py`). The table re-renders live while the menu is open; the choice is persisted to `config.toml` (`columns`, canonical order) and limits the variants in the `S` sort menu. An empty selection is ignored so at least one column always stays visible; hiding **Job Name** disables click-to-copy.
 - **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation and physical occupancy of the configured queue. Shared GPUs are marked as reclaimable.
-- **Nodes view (`2` / `Q`)** — Lists nodes owned by queues selected in the main Tab filter, with physical/effective GPU availability and known workspace workloads. Tab/F filters all/used/full/partial/free, workload type and queue; Enter opens node details.
+- **Queue view (`2` / `Q`)** — Scrollable free-nodes report for the configured `queue_name`: allocation name, queue, node count, GPUs available (counting `shared`-queue GPUs as free since they're pre-empted when the owner needs the node), and per-node detail grouped by occupancy (fully-free nodes, then `1/8`…`8/8`), listing each node with the queue's own tasks (and own `shared` tasks), with the job description shown after each known task name. The node data is requested **once**, when the tab is opened. Scroll with ↑↓/wheel, PgUp/PgDn, Home/End.
 - **Jupyter view (`3`)** — Lists Jupyter servers from queues selected in the main Tab filter, with status, node, GPU, owner and age.
-- **Settings view (`4`)** — Lists the current **Workspace**, **Allocation**, and **Queue** as editable fields. Pressing Enter on a field opens a modal single-select menu to choose a variant (workspaces from the built-in list, allocations from `workspace_access`, queues that own at least one node). The choice is persisted to `config.toml` and scope caches are reset. Choosing a new allocation whose current queue no longer applies prompts for a queue as well.
+- **Nodes view (`4`)** — Lists nodes owned by queues selected in the main Tab filter, with physical/effective GPU availability and known workspace workloads. Tab/F filters all/used/full/partial/free, workload type and queue; Enter opens node details.
+- **Settings view (`5`)** — Lists the current **Workspace**, **Allocation**, and **Queue** as editable fields. Pressing Enter on a field opens a modal single-select menu to choose a variant (workspaces from the built-in list, allocations from `workspace_access`, queues that own at least one node). The choice is persisted to `config.toml` and scope caches are reset. Choosing a new allocation whose current queue no longer applies prompts for a queue as well.
 - **Per-job actions** (Enter on a job):
   - View status, priority, queue and assigned nodes
   - View logs via the API
@@ -58,7 +59,8 @@ mtop/
         ├── workspace_menu.py  # First-launch workspace (region) picker
         ├── logs_screen.py  # Scrollable log viewer
         ├── resource_screen.py  # Nodes/Jupyter views and details
-        ├── free_nodes_screen.py  # Legacy free-nodes renderer
+        ├── free_nodes_screen.py  # Queue view: scrollable free-nodes report
+        ├── tabs.py           # Shared bottom tab panel (Jobs, Queue, Jupyter, Nodes, Settings)
         └── notifications.py
 ```
 
@@ -81,9 +83,10 @@ mtop/
 | `C` | Open columns menu (multi-select of visible table columns) — persisted to config |
 | `/` | Search / filter |
 | `1` | Jobs view |
-| `2` / `Q` | Nodes view |
+| `2` / `Q` | Queue view |
 | `3` | Jupyter view |
-| `4` | Settings view (change workspace, allocation & queue via modal fields) |
+| `4` | Nodes view |
+| `5` | Settings view (change workspace, allocation & queue via modal fields) |
 | Esc | Back / close |
 | Ctrl+C | Quit |
 

@@ -10,6 +10,7 @@ from mtop.ui.action_menu import show_confirmation_dialog
 from mtop.ui.notifications import show_notification
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.mouse import wheel_direction
+from mtop.ui.tabs import draw_tabs
 
 
 def _age(value):
@@ -131,40 +132,6 @@ def _filter_jupyter(rows, query, running_only, queue):
             continue
         result.append(row)
     return result
-
-
-def _draw_tabs(stdscr, mode, width, row):
-    """Draw the tab panel at ``row`` starting from the left edge.
-
-    Kept in sync with ``JobMonitor._draw_tabs`` so the panel does not jump
-    position when switching between the jobs and resource views. Only the
-    active tab is colored; the others are dimmed. Returns the x position
-    just after the last drawn tab.
-    """
-    labels = [
-        ("jobs", "1 Jobs"),
-        ("nodes", "2 Nodes"),
-        ("jupyter", "3 Jupyter"),
-        ("settings", "4 Settings"),
-    ]
-    x = 1
-    for key, label in labels:
-        if x >= width - 1:
-            break
-        text = f" {label} "[: max(0, width - 1 - x)]
-        if not text:
-            break
-        attr = (
-            curses.color_pair(1) | curses.A_BOLD
-            if key == mode
-            else curses.color_pair(2) | curses.A_DIM
-        )
-        try:
-            stdscr.addstr(row, x, text, attr)
-        except curses.error:
-            pass
-        x += len(text)
-    return x
 
 
 def _draw_nodes(stdscr, rows, selected, start_row, width, height):
@@ -601,7 +568,7 @@ def show_resource_screen(
             else:
                 _draw_jupyter(stdscr, rows, selected[mode], 2, width, height)
             # Tabs panel in the bottom-left corner, matching the jobs screen.
-            tabs_end = _draw_tabs(stdscr, mode, width, row)
+            tabs_end = draw_tabs(stdscr, row, active=mode)
             hint_x = tabs_end + 2
             if hint_x < width - 1:
                 stdscr.addstr(
@@ -692,10 +659,12 @@ def show_resource_screen(
         if key == ord("1") or key == 27:
             return "jobs"
         if key == ord("2"):
-            mode = "nodes"
-        elif key == ord("3"):
+            return "queue"
+        if key == ord("3"):
             mode = "jupyter"
         elif key == ord("4"):
+            mode = "nodes"
+        elif key == ord("5"):
             return "settings"
         elif key == curses.KEY_UP and selected[mode] > 0:
             selected[mode] -= 1

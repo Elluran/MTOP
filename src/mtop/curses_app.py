@@ -40,6 +40,8 @@ from mtop.ui.action_menu import show_action_menu
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.workspace_menu import show_workspace_menu
 from mtop.ui.resource_screen import show_resource_screen
+from mtop.ui.free_nodes_screen import show_free_nodes_screen
+from mtop.ui.tabs import draw_tabs
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -541,7 +543,8 @@ class JobMonitor:
         """Settings tab: workspace/allocation/queue fields, each editable via
         a modal single-select menu opened with Enter.
 
-        Returns "quit" if the user requested exit, otherwise None.
+        Returns the key of the tab to switch to ("jobs", "queue", "jupyter",
+        "nodes") or "quit".
         """
         setup_colors()
         self.stdscr.nodelay(False)
@@ -554,28 +557,16 @@ class JobMonitor:
             if key == 3:  # Ctrl+C
                 return "quit"
             if key == ord("1") or key == 27:
-                break
+                return "jobs"
             if key in (ord("2"), ord("Q")):
-                result = self.open_resource_view("nodes")
-                if result == "quit":
-                    return "quit"
-                if result != "settings":
-                    return None
-                setup_colors()
-                self.stdscr.nodelay(False)
-                self.stdscr.timeout(-1)
-            elif key == ord("3"):
-                result = self.open_resource_view("jupyter")
-                if result == "quit":
-                    return "quit"
-                if result != "settings":
-                    return None
-                setup_colors()
-                self.stdscr.nodelay(False)
-                self.stdscr.timeout(-1)
-            elif key == ord("4"):
+                return "queue"
+            if key == ord("3"):
+                return "jupyter"
+            if key == ord("4"):
+                return "nodes"
+            if key == ord("5"):
                 continue
-            elif key == curses.KEY_UP:
+            if key == curses.KEY_UP:
                 selected = (selected - 1) % len(fields)
             elif key == curses.KEY_DOWN:
                 selected = (selected + 1) % len(fields)
@@ -594,11 +585,6 @@ class JobMonitor:
                 setup_colors()
                 self.stdscr.nodelay(False)
                 self.stdscr.timeout(-1)
-
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(200)
-        self.draw_main_screen()
-        return None
 
     def sort_jobs(self, jobs):
         key_fn = SORT_KEYS.get(self.sort_column, SORT_KEYS[DEFAULT_SORT_COLUMN])
@@ -682,26 +668,58 @@ class JobMonitor:
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
 
-    def open_resource_view(self, mode):
-        allowed_queues = set(self.visible_queues())
-        if not self.known_queues and getattr(cfg, "queue_name", None):
-            allowed_queues.add(cfg.queue_name)
-        job_labels = {
+    def _job_labels(self):
+        """Map job name -> description for workspace workloads (Nodes/Queue)."""
+        return {
             job.get("job_name"): job.get("job_desc") or job.get("job_name")
             for job in self.all_jobs_data
             if job.get("job_name")
         }
-        result = show_resource_screen(
+
+    def open_resource_view(self, mode):
+        """Nodes/Jupyter tab. Returns the next tab key or "quit"."""
+        allowed_queues = set(self.visible_queues())
+        if not self.known_queues and getattr(cfg, "queue_name", None):
+            allowed_queues.add(cfg.queue_name)
+        return show_resource_screen(
             self.stdscr,
             mode,
             self.allocation_name,
             allowed_queues,
-            job_labels,
+            self._job_labels(),
         )
+
+    def open_queue_view(self):
+        """Queue tab: scrollable free-nodes report for the configured queue.
+
+        The node data is fetched once, when the tab is opened. Returns the
+        next tab key or "quit".
+        """
+        return show_free_nodes_screen(
+            self.stdscr,
+            getattr(cfg, "queue_name", None),
+            shared_queue_name=getattr(cfg, "shared_queue", "shared"),
+            allocation_name=self.allocation_name,
+            job_labels=self._job_labels(),
+        )
+
+    def _switch_view(self, target):
+        """Run tab views until the user returns to the Jobs tab or quits.
+
+        Each view returns the key of the tab to switch to next ("jobs",
+        "queue", "jupyter", "nodes", "settings") or "quit".
+        """
+        while target not in ("jobs", "quit"):
+            if target == "settings":
+                target = self.open_settings_view()
+            elif target == "queue":
+                target = self.open_queue_view()
+            else:  # "jupyter" / "nodes"
+                target = self.open_resource_view(target)
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
         self.draw_main_screen()
-        return result
+        return target
 
     def toggle_job_nodes(self):
         if not self.jobs_data:
@@ -827,30 +845,7 @@ class JobMonitor:
         Only the currently active tab is colored; the others are dimmed.
         Returns the x position just after the last drawn tab.
         """
-        _, width = self.stdscr.getmaxyx()
-        tabs = [
-            ("1 Jobs", "jobs"),
-            ("2 Nodes", "nodes"),
-            ("3 Jupyter", "jupyter"),
-            ("4 Settings", "settings"),
-        ]
-        x = 1
-        for label, key in tabs:
-            if x >= width - 1:
-                break
-            if key == active:
-                attr = curses.color_pair(1) | curses.A_BOLD
-            else:
-                attr = curses.color_pair(2) | curses.A_DIM
-            text = f" {label} "[: max(0, width - 1 - x)]
-            if not text:
-                break
-            try:
-                self.stdscr.addstr(row, x, text, attr)
-            except curses.error:
-                pass
-            x += len(text)
-        return x
+        return draw_tabs(self.stdscr, row, active=active)
 
     def draw_footer(self):
         """Draw the footer: tabs on the bottom-left, statuses on the right."""
@@ -1257,19 +1252,16 @@ class JobMonitor:
             elif key == ord("/"):
                 self.handle_search()
             elif key in (ord("2"), ord("Q")):
-                result = self.open_resource_view("nodes")
-                if result == "quit":
-                    break
-                if result == "settings" and self.open_settings_view() == "quit":
+                if self._switch_view("queue") == "quit":
                     break
             elif key == ord("3"):
-                result = self.open_resource_view("jupyter")
-                if result == "quit":
-                    break
-                if result == "settings" and self.open_settings_view() == "quit":
+                if self._switch_view("jupyter") == "quit":
                     break
             elif key == ord("4"):
-                if self.open_settings_view() == "quit":
+                if self._switch_view("nodes") == "quit":
+                    break
+            elif key == ord("5"):
+                if self._switch_view("settings") == "quit":
                     break
             elif key == ord("\t"):
                 self.open_filter_menu()
