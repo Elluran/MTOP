@@ -29,6 +29,19 @@ def enable_mouse():
         pass
 
 
+def disable_mouse():
+    """Turn off mouse reporting so the terminal handles the mouse natively.
+
+    While curses captures the mouse, terminals can't select/copy text, so
+    screens where selection matters (logs) should release it with this and
+    re-enable it via ``enable_mouse`` when done.
+    """
+    try:
+        curses.mousemask(0)
+    except curses.error:
+        pass
+
+
 def mouse_event():
     """Return ``(x, y, bstate)`` for the queued mouse event, or ``None``.
 

@@ -4,7 +4,7 @@ import json
 from mtop.cloud.logs import get_job_logs
 from mtop.get_nfs_logs import get_logs
 from mtop.text_utils import wrap_text
-from mtop.ui.mouse import wheel_direction
+from mtop.ui.mouse import disable_mouse, enable_mouse
 from mtop.config import config as cfg
 
 
@@ -142,88 +142,86 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
     stdscr.keypad(True)
     stdscr.nodelay(False)
     stdscr.timeout(-1)
+    # Release the mouse so log text can be selected/copied natively.
+    disable_mouse()
 
-    while True:
+    try:
+        while True:
+            stdscr.erase()
+            height, width = stdscr.getmaxyx()
+            visible_lines = max(1, height - 4)
+            pager.set_width(width)
+            top = pager.clamp(top, visible_lines)
+            rows = pager.rows_from(top, visible_lines)
+            header = "Job Logs · ↑↓ PgUp/PgDn Home/End · ←→ file · Esc close"
+            try:
+                stdscr.addstr(
+                    0,
+                    0,
+                    header[: max(0, width - 1)],
+                    curses.color_pair(3) | curses.A_BOLD,
+                )
+                if height > 1:
+                    stdscr.addstr(1, 0, "─" * max(0, width - 1), curses.color_pair(3))
+            except curses.error:
+                pass
+
+            for i, (_, line) in enumerate(rows):
+                if 2 + i < height - 1:
+                    try:
+                        stdscr.addstr(
+                            2 + i,
+                            1,
+                            line[: max(0, width - 2)],
+                            curses.color_pair(2),
+                        )
+                    except curses.error:
+                        pass
+
+            first_line = rows[0][0] if rows else top[0]
+            last_line = rows[-1][0] if rows else top[0]
+            footer = f"{first_line + 1}-{last_line + 1}/{len(pager.lines)} lines"
+            if search_nfs:
+                footer += f" · {logs_path}"
+            try:
+                stdscr.addstr(
+                    height - 1,
+                    1,
+                    footer[: max(0, width - 2)],
+                    curses.color_pair(6),
+                )
+            except curses.error:
+                pass
+            stdscr.refresh()
+
+            key = stdscr.getch()
+
+            if key == 27:
+                break
+            elif key == curses.KEY_UP:
+                top = pager.rewind(top, 1)
+            elif key == curses.KEY_DOWN:
+                top = pager.advance(top, 1)
+            elif key == curses.KEY_PPAGE:
+                top = pager.rewind(top, visible_lines)
+            elif key == curses.KEY_NPAGE:
+                top = pager.advance(top, visible_lines)
+            elif key == curses.KEY_HOME:
+                top = (0, 0)
+            elif key == curses.KEY_END:
+                top = pager.max_top(visible_lines)
+            elif search_nfs and key == curses.KEY_RIGHT:
+                logs_idx = min(len(paths) - 1, logs_idx + 1) if paths else 0
+                logs_content, logs_path = load_nfs(logs_idx)
+                pager = LogPager(logs_content)
+                top = (0, 0)
+            elif search_nfs and key == curses.KEY_LEFT:
+                logs_idx = max(0, logs_idx - 1)
+                logs_content, logs_path = load_nfs(logs_idx)
+                pager = LogPager(logs_content)
+                top = (0, 0)
+    finally:
+        enable_mouse()
         stdscr.erase()
-        height, width = stdscr.getmaxyx()
-        visible_lines = max(1, height - 4)
-        pager.set_width(width)
-        top = pager.clamp(top, visible_lines)
-        rows = pager.rows_from(top, visible_lines)
-        header = "Job Logs · ↑↓ PgUp/PgDn Home/End · ←→ file · Esc close"
-        try:
-            stdscr.addstr(
-                0,
-                0,
-                header[: max(0, width - 1)],
-                curses.color_pair(3) | curses.A_BOLD,
-            )
-            if height > 1:
-                stdscr.addstr(1, 0, "─" * max(0, width - 1), curses.color_pair(3))
-        except curses.error:
-            pass
-
-        for i, (_, line) in enumerate(rows):
-            if 2 + i < height - 1:
-                try:
-                    stdscr.addstr(
-                        2 + i,
-                        1,
-                        line[: max(0, width - 2)],
-                        curses.color_pair(2),
-                    )
-                except curses.error:
-                    pass
-
-        first_line = rows[0][0] if rows else top[0]
-        last_line = rows[-1][0] if rows else top[0]
-        footer = f"{first_line + 1}-{last_line + 1}/{len(pager.lines)} lines"
-        if search_nfs:
-            footer += f" · {logs_path}"
-        try:
-            stdscr.addstr(
-                height - 1,
-                1,
-                footer[: max(0, width - 2)],
-                curses.color_pair(6),
-            )
-        except curses.error:
-            pass
-        stdscr.refresh()
-
-        key = stdscr.getch()
-
-        if key == 27:
-            break
-        elif key == curses.KEY_UP:
-            top = pager.rewind(top, 1)
-        elif key == curses.KEY_DOWN:
-            top = pager.advance(top, 1)
-        elif key == curses.KEY_MOUSE:
-            direction = wheel_direction()
-            if direction < 0:
-                top = pager.rewind(top, 3)
-            elif direction > 0:
-                top = pager.advance(top, 3)
-        elif key == curses.KEY_PPAGE:
-            top = pager.rewind(top, visible_lines)
-        elif key == curses.KEY_NPAGE:
-            top = pager.advance(top, visible_lines)
-        elif key == curses.KEY_HOME:
-            top = (0, 0)
-        elif key == curses.KEY_END:
-            top = pager.max_top(visible_lines)
-        elif search_nfs and key == curses.KEY_RIGHT:
-            logs_idx = min(len(paths) - 1, logs_idx + 1) if paths else 0
-            logs_content, logs_path = load_nfs(logs_idx)
-            pager = LogPager(logs_content)
-            top = (0, 0)
-        elif search_nfs and key == curses.KEY_LEFT:
-            logs_idx = max(0, logs_idx - 1)
-            logs_content, logs_path = load_nfs(logs_idx)
-            pager = LogPager(logs_content)
-            top = (0, 0)
-
-    stdscr.erase()
-    stdscr.nodelay(False)
-    stdscr.timeout(200)
+        stdscr.nodelay(False)
+        stdscr.timeout(200)
