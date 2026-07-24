@@ -18,7 +18,8 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 - **Queue view (`2` / `Q`)** — Scrollable free-nodes report for the configured `queue_name`: allocation name, queue, node count, GPUs available (counting `shared`-queue GPUs as free since they're pre-empted when the owner needs the node), and per-node detail grouped by occupancy (fully-free nodes, then `1/8`…`8/8`), listing each node with the queue's own tasks (and own `shared` tasks), with the job description shown after each known task name. The node data is requested **once**, when the tab is opened. Scroll with ↑↓/wheel, PgUp/PgDn, Home/End.
 - **Jupyter view (`3`)** — Lists Jupyter servers from queues selected in the main Tab filter, with status, node, GPU, owner and age.
 - **Nodes view (`4`)** — Lists nodes owned by queues selected in the main Tab filter, with physical/effective GPU availability and known workspace workloads. Tab/F filters all/used/full/partial/free, workload type and queue; Enter opens node details.
-- **Settings view (`5`)** — Lists the current **Workspace**, **Allocation**, and **Queue** as editable fields. Pressing Enter on a field opens a modal single-select menu to choose a variant (workspaces from the built-in list, allocations from `workspace_access`, queues that own at least one node). The choice is persisted to `config.toml` and scope caches are reset. Choosing a new allocation whose current queue no longer applies prompts for a queue as well.
+- **Settings view (`5`)** — Lists the current **Workspace**, **Allocation**, **Queue**, and enabled **Tabs** as editable fields. Pressing Enter on a field opens a modal menu to choose a variant (single-select for workspaces from the built-in list, allocations from `workspace_access`, and queues that own at least one node; multi-select for the bottom-panel tabs, Settings excluded). Choices are persisted to `config.toml`; scope changes reset caches. Choosing a new allocation whose current queue no longer applies prompts for a queue as well.
+- **Configurable tabs** — The bottom-panel tabs (Jobs, Queue, Jupyter, Nodes) can be enabled/disabled from the Settings view (`tabs` in `config.toml`; absent means all). Only enabled tabs are drawn, and their number shortcuts adapt to the enabled set (1..N in display order). Settings is not among the options and always stays enabled (it is the only way back to the tab configuration). Disabling Jobs only hides its tab and number shortcut — the main view still shows the job list.
 - **Per-job actions** (Enter on a job):
   - View status, priority, queue and assigned nodes
   - View logs via the API
@@ -35,7 +36,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ```
 mtop/
 ├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
-├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns (+ optional shared_queue, gpu_per_node, workspace_ns)
+├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns, enabled tabs (+ optional shared_queue, gpu_per_node, workspace_ns)
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
@@ -60,7 +61,7 @@ mtop/
         ├── logs_screen.py  # Scrollable log viewer
         ├── resource_screen.py  # Nodes/Jupyter views and details
         ├── free_nodes_screen.py  # Queue view: scrollable free-nodes report
-        ├── tabs.py           # Shared bottom tab panel (Jobs, Queue, Jupyter, Nodes, Settings)
+        ├── tabs.py           # Shared bottom tab panel (Jobs, Queue, Jupyter, Nodes, Settings); enabled tabs + dynamic number shortcuts from config ``tabs``
         └── notifications.py
 ```
 
@@ -82,11 +83,7 @@ mtop/
 | `S` | Open sort menu (column single-select among visible columns; ascending/descending) — persisted to config |
 | `C` | Open columns menu (multi-select of visible table columns) — persisted to config |
 | `/` | Search / filter |
-| `1` | Jobs view |
-| `2` / `Q` | Queue view |
-| `3` | Jupyter view |
-| `4` | Nodes view |
-| `5` | Settings view (change workspace, allocation & queue via modal fields) |
+| `1`–`5` | Switch to the tab with that number (numbers adapt to enabled tabs; defaults: `1` Jobs, `2`/`Q` Queue, `3` Jupyter, `4` Nodes, `5` Settings) |
 | Esc | Back / close |
 | Ctrl+C | Quit |
 

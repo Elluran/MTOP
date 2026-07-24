@@ -16,7 +16,7 @@ import requests
 
 from mtop.cloud import nodes
 from mtop.ui.mouse import wheel_direction
-from mtop.ui.tabs import draw_tabs
+from mtop.ui.tabs import draw_tabs, tab_for_number
 
 
 def _kind(pod: dict) -> str:
@@ -280,17 +280,12 @@ def show_free_nodes_screen(
         if key == 3:  # Ctrl+C
             destination = "quit"
             break
-        if key == 27 or key == ord("1"):
+        if key == 27:
             destination = "jobs"
             break
-        if key == ord("3"):
-            destination = "jupyter"
-            break
-        if key == ord("4"):
-            destination = "nodes"
-            break
-        if key == ord("5"):
-            destination = "settings"
+        dest = tab_for_number(key)
+        if dest and dest != "queue":
+            destination = dest
             break
 
         if report_lines is not None:

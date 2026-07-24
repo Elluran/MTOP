@@ -67,6 +67,10 @@ class Config:
     # Visible job-table columns chosen in the "C" modal (subset of ALL_COLUMNS
     # in ui/job_list.py); None means all columns are shown.
     columns = cfg.get("columns")
+    # Enabled bottom-panel tabs chosen in the Settings tab (subset of TAB_DEFS
+    # in ui/tabs.py); None means all tabs are shown. Jobs and Settings always
+    # stay enabled. Tab numbers adapt to the enabled tabs (1..N).
+    tabs = cfg.get("tabs")
 
     def save(self, **values):
         """Persist one or more keys to config.toml.

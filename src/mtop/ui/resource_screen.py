@@ -10,7 +10,7 @@ from mtop.ui.action_menu import show_confirmation_dialog
 from mtop.ui.notifications import show_notification
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.mouse import wheel_direction
-from mtop.ui.tabs import draw_tabs
+from mtop.ui.tabs import draw_tabs, tab_for_number
 
 
 def _age(value):
@@ -656,16 +656,13 @@ def show_resource_screen(
         key = stdscr.getch()
         if key == 3:
             return "quit"
-        if key == ord("1") or key == 27:
+        if key == 27:
             return "jobs"
-        if key == ord("2"):
-            return "queue"
-        if key == ord("3"):
-            mode = "jupyter"
-        elif key == ord("4"):
-            mode = "nodes"
-        elif key == ord("5"):
-            return "settings"
+        dest = tab_for_number(key)
+        if dest in ("jupyter", "nodes"):
+            mode = dest
+        elif dest:
+            return dest
         elif key == curses.KEY_UP and selected[mode] > 0:
             selected[mode] -= 1
         elif key == curses.KEY_DOWN and selected[mode] < len(rows) - 1:

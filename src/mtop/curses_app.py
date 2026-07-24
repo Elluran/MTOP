@@ -41,7 +41,14 @@ from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.workspace_menu import show_workspace_menu
 from mtop.ui.resource_screen import show_resource_screen
 from mtop.ui.free_nodes_screen import show_free_nodes_screen
-from mtop.ui.tabs import draw_tabs
+from mtop.ui.tabs import (
+    ALWAYS_ENABLED,
+    TAB_DEFS,
+    draw_tabs,
+    enabled_tab_keys,
+    tab_enabled,
+    tab_for_number,
+)
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -417,10 +424,14 @@ class JobMonitor:
                 )
             except curses.error:
                 pass
+            enabled = set(enabled_tab_keys())
             values = {
                 "Workspace": cfg.region or "—",
                 "Allocation": self.allocation_name or "—",
                 "Queue": getattr(cfg, "queue_name", None) or "—",
+                "Tabs": ", ".join(
+                    label for key, label in TAB_DEFS if key in enabled
+                ),
             }
             label_w = max(len(field) for field in fields)
             start_row = 3
@@ -439,7 +450,7 @@ class JobMonitor:
 
             row = height - 1
             tabs_end = self._draw_tabs(row, active="settings")
-            hint = "↑↓ select · Enter change · 1 Jobs · Ctrl+C quit"
+            hint = "↑↓ select · Enter change · Esc back · Ctrl+C quit"
             hint_x = tabs_end + 2
             if hint_x < width - 1:
                 try:
@@ -539,6 +550,37 @@ class JobMonitor:
         cfg.save(queue_name=chosen)
         self._reset_scope_caches()
 
+    def _edit_tabs_field(self):
+        """Modal multi-select for the enabled bottom-panel tabs.
+
+        Settings is not among the options and always stays enabled (it is
+        the only way back to this modal). Jobs can be disabled: its tab and
+        number shortcut disappear, though the main screen still shows jobs.
+        The choice is persisted to config.toml (``tabs``) and tab numbers
+        adapt to the enabled set on the next redraw.
+        """
+        selectable = [td for td in TAB_DEFS if td[0] not in ALWAYS_ENABLED]
+        labels = dict(selectable)
+        items = [label for _, label in selectable]
+        enabled = set(enabled_tab_keys())
+        selected = {
+            (0, labels[key])
+            for key, _ in selectable
+            if key in enabled
+        }
+        result = show_filter_menu(
+            self.stdscr,
+            [("Tabs", items)],
+            selected,
+            modal_title="Tabs",
+        )
+        chosen = {item for (sec, item) in result if sec == 0}
+        tabs = [key for key, label in selectable if label in chosen]
+        tabs += [key for key in ALWAYS_ENABLED if key not in tabs]
+        cfg.save(tabs=tabs)
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(-1)
+
     def open_settings_view(self):
         """Settings tab: workspace/allocation/queue fields, each editable via
         a modal single-select menu opened with Enter.
@@ -549,23 +591,22 @@ class JobMonitor:
         setup_colors()
         self.stdscr.nodelay(False)
         self.stdscr.timeout(-1)
-        fields = ["Workspace", "Allocation", "Queue"]
+        fields = ["Workspace", "Allocation", "Queue", "Tabs"]
         selected = 0
         while True:
             self._draw_settings_screen(fields, selected)
             key = self.stdscr.getch()
             if key == 3:  # Ctrl+C
                 return "quit"
-            if key == ord("1") or key == 27:
+            if key == 27:
                 return "jobs"
-            if key in (ord("2"), ord("Q")):
+            if key == ord("Q") and tab_enabled("queue"):
                 return "queue"
-            if key == ord("3"):
-                return "jupyter"
-            if key == ord("4"):
-                return "nodes"
-            if key == ord("5"):
+            dest = tab_for_number(key)
+            if dest == "settings":
                 continue
+            if dest:
+                return dest
             if key == curses.KEY_UP:
                 selected = (selected - 1) % len(fields)
             elif key == curses.KEY_DOWN:
@@ -580,8 +621,10 @@ class JobMonitor:
                     self._edit_workspace_field()
                 elif field == "Allocation":
                     self._edit_allocation_field()
-                else:
+                elif field == "Queue":
                     self._edit_queue_field()
+                else:
+                    self._edit_tabs_field()
                 setup_colors()
                 self.stdscr.nodelay(False)
                 self.stdscr.timeout(-1)
@@ -1251,17 +1294,11 @@ class JobMonitor:
                 self.open_columns_menu()
             elif key == ord("/"):
                 self.handle_search()
-            elif key in (ord("2"), ord("Q")):
+            elif key == ord("Q") and tab_enabled("queue"):
                 if self._switch_view("queue") == "quit":
                     break
-            elif key == ord("3"):
-                if self._switch_view("jupyter") == "quit":
-                    break
-            elif key == ord("4"):
-                if self._switch_view("nodes") == "quit":
-                    break
-            elif key == ord("5"):
-                if self._switch_view("settings") == "quit":
+            elif (dest := tab_for_number(key)) and dest != "jobs":
+                if self._switch_view(dest) == "quit":
                     break
             elif key == ord("\t"):
                 self.open_filter_menu()
