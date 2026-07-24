@@ -9,6 +9,7 @@ The node data is fetched exactly once, when the tab is opened.
 from __future__ import annotations
 
 import curses
+import threading
 from collections import defaultdict
 
 import requests
@@ -178,7 +179,9 @@ def show_free_nodes_screen(
     name. Returns the key of the tab to switch to ("jobs", "jupyter",
     "nodes", "settings") or "quit".
     """
-    height, width = stdscr.getmaxyx()
+    report_lines: list[tuple[str, int]] | None = None
+    refresh_lock = threading.Lock()
+    result_holder: dict[str, list[tuple[str, int]] | None] = {"lines": None}
 
     if not queue_name:
         report_lines = [
@@ -188,63 +191,91 @@ def show_free_nodes_screen(
             )
         ]
     else:
-        stdscr.erase()
-        loading = f"Loading node report for queue '{queue_name}'..."
-        stdscr.addstr(0, 0, loading[: width - 1], curses.color_pair(3) | curses.A_BOLD)
-        stdscr.refresh()
-        report_lines, _ = _fetch_report_lines(
-            queue_name, shared_queue_name, allocation_name, job_labels
-        )
+        def worker():
+            try:
+                lines, _ = _fetch_report_lines(
+                    queue_name, shared_queue_name, allocation_name, job_labels
+                )
+            except Exception as exc:
+                err = curses.color_pair(5)
+                lines = [(f"Failed to load node report: {exc}", err)]
+            with refresh_lock:
+                result_holder["lines"] = lines
+
+        threading.Thread(target=worker, daemon=True).start()
 
     stdscr.keypad(True)
     stdscr.nodelay(False)
-    stdscr.timeout(-1)
+    stdscr.timeout(200)
     scroll_pos = 0
 
     while True:
-        stdscr.erase()
+        with refresh_lock:
+            if result_holder["lines"] is not None:
+                report_lines = result_holder["lines"]
+                result_holder["lines"] = None
+
         height, width = stdscr.getmaxyx()
-        visible_lines = height - 3
-        max_scroll = max(0, len(report_lines) - visible_lines)
-        scroll_pos = min(scroll_pos, max_scroll)
+        stdscr.erase()
 
-        header = "Free Nodes Report - ↑↓ scroll, PgUp/PgDn page, Home/End top/bottom"
-        stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD)
-        stdscr.addstr(1, 0, "─" * (width - 1), curses.color_pair(3))
-
-        for i in range(visible_lines):
-            line_idx = scroll_pos + i
-            if line_idx >= len(report_lines):
-                break
-            text, attr = report_lines[line_idx]
-            if 2 + i < height - 1:
-                try:
-                    stdscr.addstr(2 + i, 1, text[: width - 2], attr)
-                except curses.error:
-                    pass
-
-        # Tabs panel in the bottom-left corner, matching the other views.
-        row = height - 1
-        tabs_end = draw_tabs(stdscr, row, active="queue")
-        footer = (
-            f"Line {scroll_pos + 1}-"
-            f"{min(scroll_pos + visible_lines, len(report_lines))} "
-            f"of {len(report_lines)}"
-        )
-        footer_x = tabs_end + 2
-        if footer_x < width - 1:
+        if report_lines is None:
+            loading = f"Loading node report for queue '{queue_name}'..."
             try:
                 stdscr.addstr(
-                    row,
-                    footer_x,
-                    footer[: max(0, width - 1 - footer_x)],
-                    curses.color_pair(6),
+                    0, 0, loading[: width - 1], curses.color_pair(3) | curses.A_BOLD
                 )
             except curses.error:
                 pass
+            row = height - 1
+            draw_tabs(stdscr, row, active="queue")
+        else:
+            visible_lines = height - 3
+            max_scroll = max(0, len(report_lines) - visible_lines)
+            scroll_pos = min(scroll_pos, max_scroll)
+
+            header = "Free Nodes Report - ↑↓ scroll, PgUp/PgDn page, Home/End top/bottom"
+            try:
+                stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD)
+                stdscr.addstr(1, 0, "─" * (width - 1), curses.color_pair(3))
+            except curses.error:
+                pass
+
+            for i in range(visible_lines):
+                line_idx = scroll_pos + i
+                if line_idx >= len(report_lines):
+                    break
+                text, attr = report_lines[line_idx]
+                if 2 + i < height - 1:
+                    try:
+                        stdscr.addstr(2 + i, 1, text[: width - 2], attr)
+                    except curses.error:
+                        pass
+
+            # Tabs panel in the bottom-left corner, matching the other views.
+            row = height - 1
+            tabs_end = draw_tabs(stdscr, row, active="queue")
+            footer = (
+                f"Line {scroll_pos + 1}-"
+                f"{min(scroll_pos + visible_lines, len(report_lines))} "
+                f"of {len(report_lines)}"
+            )
+            footer_x = tabs_end + 2
+            if footer_x < width - 1:
+                try:
+                    stdscr.addstr(
+                        row,
+                        footer_x,
+                        footer[: max(0, width - 1 - footer_x)],
+                        curses.color_pair(6),
+                    )
+                except curses.error:
+                    pass
 
         stdscr.refresh()
         key = stdscr.getch()
+
+        if key == -1:
+            continue
 
         if key == 3:  # Ctrl+C
             destination = "quit"
@@ -261,24 +292,28 @@ def show_free_nodes_screen(
         if key == ord("5"):
             destination = "settings"
             break
-        if key == curses.KEY_UP and scroll_pos > 0:
-            scroll_pos -= 1
-        elif key == curses.KEY_DOWN and scroll_pos < max_scroll:
-            scroll_pos += 1
-        elif key == curses.KEY_MOUSE:
-            direction = wheel_direction()
-            if direction < 0:
-                scroll_pos = max(0, scroll_pos - 3)
-            elif direction > 0:
-                scroll_pos = min(max_scroll, scroll_pos + 3)
-        elif key == curses.KEY_PPAGE:
-            scroll_pos = max(0, scroll_pos - visible_lines)
-        elif key == curses.KEY_NPAGE:
-            scroll_pos = min(max_scroll, scroll_pos + visible_lines)
-        elif key == curses.KEY_HOME:
-            scroll_pos = 0
-        elif key == curses.KEY_END:
-            scroll_pos = max_scroll
+
+        if report_lines is not None:
+            visible_lines = height - 3
+            max_scroll = max(0, len(report_lines) - visible_lines)
+            if key == curses.KEY_UP and scroll_pos > 0:
+                scroll_pos -= 1
+            elif key == curses.KEY_DOWN and scroll_pos < max_scroll:
+                scroll_pos += 1
+            elif key == curses.KEY_MOUSE:
+                direction = wheel_direction()
+                if direction < 0:
+                    scroll_pos = max(0, scroll_pos - 3)
+                elif direction > 0:
+                    scroll_pos = min(max_scroll, scroll_pos + 3)
+            elif key == curses.KEY_PPAGE:
+                scroll_pos = max(0, scroll_pos - visible_lines)
+            elif key == curses.KEY_NPAGE:
+                scroll_pos = min(max_scroll, scroll_pos + visible_lines)
+            elif key == curses.KEY_HOME:
+                scroll_pos = 0
+            elif key == curses.KEY_END:
+                scroll_pos = max_scroll
 
     stdscr.erase()
     stdscr.timeout(200)
