@@ -60,7 +60,11 @@ class Config:
     gpu_per_node = cfg.get("gpu_per_node", 8)
     # k8s namespace of our team's pods; used to mark foreign shared pods in the
     # report. Optional — when unset, foreign pods are not filtered out.
+    # Also names the SSH private key (<ssh_dir>/<workspace_ns>) for "SSH rank 0".
     workspace_ns = cfg.get("workspace_ns")
+    # Directory with per-namespace SSH keys used by "SSH rank 0". Defaults to
+    # ~/.ssh; set explicitly when $HOME doesn't point to the real home dir.
+    ssh_dir = cfg.get("ssh_dir", "~/.ssh")
     # Job list sorting chosen in the "S" modal: column header and direction.
     sort_column = cfg.get("sort_column")
     sort_descending = cfg.get("sort_descending")

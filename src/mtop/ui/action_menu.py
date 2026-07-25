@@ -3,6 +3,7 @@ import subprocess
 from mtop.text_utils import wrap_text
 from mtop.cloud.jobs import delete_job, restart_job
 from mtop.config import config as cfg
+from mtop.ssh import ssh_command
 from mtop.ui.logs_screen import show_logs_screen
 from mtop.ui.notifications import show_notification
 from mtop.ui.mouse import wheel_direction
@@ -294,14 +295,7 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
                 curses.endwin()
                 try:
                     subprocess.run(
-                        [
-                            "mlspace",
-                            "ssh",
-                            "by-rank",
-                            "--rank",
-                            "0",
-                            job_name,
-                        ],
+                        ssh_command(job_name, cfg.ssh_dir, cfg.workspace_ns),
                         check=False,
                     )
                 except OSError as exc:

@@ -24,7 +24,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
   - View status, priority, queue and assigned nodes
   - View logs via the API
   - View logs from NFS (`~/.mlspace-logs/`)
-  - SSH to rank 0 via `mlspace ssh by-rank`
+  - SSH to rank 0 via direct ssh (`ssh.py`: host `<job>-mpimaster-0.<job>`, port 2222, key `<ssh_dir>/<workspace_ns>`); no external CLI needed
   - Restart a job (creates a new job with the same parameters), with confirmation
   - Stop (delete) a job, with confirmation
 - **Color-coded statuses** — Running, Starting, completed, failed, and other states are highlighted in the job table.
@@ -36,12 +36,13 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ```
 mtop/
 ├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
-├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns, enabled tabs (+ optional shared_queue, gpu_per_node, workspace_ns)
+├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns, enabled tabs (+ optional shared_queue, gpu_per_node, workspace_ns, ssh_dir)
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
     ├── clipboard.py        # OSC 52 clipboard copy (click-to-copy)
     ├── config.py           # Loads creds.toml and config.toml (creates empty templates if absent) into a Config singleton
+    ├── ssh.py              # Direct SSH to job nodes: host derived from job name, per-namespace key from ssh_dir/workspace_ns
     ├── text_utils.py       # Text wrapping helpers for the UI
     ├── utils.py            # API call cooldown and background-thread caching decorators
     ├── get_nfs_logs.py     # Resolves log file paths on NFS for a job
