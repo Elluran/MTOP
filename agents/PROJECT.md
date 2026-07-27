@@ -12,6 +12,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
 - **Click to copy job names** — Left-clicking a **Job Name** cell copies the full job name to the local clipboard via the terminal's OSC 52 escape, so it works over SSH (inside tmux it requires `set -g set-clipboard on`); a transient footer notice confirms the copy.
+- **Clickable tabs, hints & menus** — Left-clicking a bottom-panel tab switches to it (on every view that shows the panel). Clicking an actionable footer hint (jobs: *Tab filters*, */ search*, *S sort*, *C columns*; Nodes/Jupyter: *Tab/f filters*, */ search*, *r refresh*) triggers the same action as its key. Modal menu items activate on click: items in the filter/sort/columns modals toggle, single-select pickers (workspace/allocation/queue) choose the clicked item, the job action menu, its stop/restart confirmations, the Jupyter pause/resume menu, and the Settings fields all behave as if Enter were pressed on the clicked row.
 - **Configurable job sorting** — Press `S` to open a modal with two single-select sections: **Sort by** (one entry per *visible* table column, see below) and **Direction** (Ascending/Descending). The job list re-sorts live while the menu is open, and the choice is persisted to `config.toml` (`sort_column`, `sort_descending`); the default is Created descending (newest first). Sorting by a column that was later hidden keeps working; it just isn't listed in the modal.
 - **Configurable columns** — Press `C` to open a modal multi-select of the job-table columns (`ALL_COLUMNS` in `ui/job_list.py`). The table re-renders live while the menu is open; the choice is persisted to `config.toml` (`columns`, canonical order) and limits the variants in the `S` sort menu. An empty selection is ignored so at least one column always stays visible; hiding **Job Name** disables click-to-copy.
 - **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation and physical occupancy of the configured queue. Shared GPUs are marked as reclaimable.
@@ -55,14 +56,14 @@ mtop/
     │   └── logs.py         # Fetch job logs from the API
     └── ui/                 # Curses UI components
         ├── job_list.py     # Renders the scrollable job table; returns row spans for click hit-testing
-        ├── mouse.py        # Mouse wheel + click helpers
-        ├── action_menu.py  # Per-job action menu and stop confirmation
-        ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio); also reused (all-radio) for the `S` sort menu and (all-checkbox) for the `C` columns menu
-        ├── workspace_menu.py  # First-launch workspace (region) picker
+        ├── mouse.py        # Mouse wheel + click helpers (incl. screen→window coord translation)
+        ├── action_menu.py  # Per-job action menu and stop confirmation (both clickable)
+        ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio); also reused (all-radio) for the `S` sort menu and (all-checkbox) for the `C` columns menu; items toggle on click
+        ├── workspace_menu.py  # First-launch workspace (region) picker; click chooses an item
         ├── logs_screen.py  # Scrollable log viewer
-        ├── resource_screen.py  # Nodes/Jupyter views and details
-        ├── free_nodes_screen.py  # Queue view: scrollable free-nodes report
-        ├── tabs.py           # Shared bottom tab panel (Jobs, Queue, Jupyter, Nodes, Settings); enabled tabs + dynamic number shortcuts from config ``tabs``
+        ├── resource_screen.py  # Nodes/Jupyter views and details; clickable footer tabs+hints
+        ├── free_nodes_screen.py  # Queue view: scrollable free-nodes report; clickable footer tabs
+        ├── tabs.py           # Shared bottom tab panel (Jobs, Queue, Jupyter, Nodes, Settings); enabled tabs + dynamic number shortcuts from config ``tabs``; click hit-testing for tabs & footer hints
         └── notifications.py
 ```
 
@@ -77,7 +78,6 @@ mtop/
 | Key | Action |
 |-----|--------|
 | ↑ / ↓ / mouse wheel | Navigate jobs (wheel also scrolls lists, menus & logs) |
-| Left-click a Job Name | Copy the job name to the clipboard (OSC 52) |
 | Enter | Open action menu for selected job |
 | `N` | Independently expand/collapse assigned nodes below selected jobs |
 | Tab | Open filter menu (statuses & queues multi-select; allocation single-select) |

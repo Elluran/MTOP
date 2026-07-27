@@ -79,3 +79,18 @@ def wheel_direction(event=None):
 def is_left_click(bstate):
     """True when ``bstate`` reports a left-button press or click."""
     return bool(bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED))
+
+
+def window_coords(win, x, y):
+    """Translate screen coords (from ``mouse_event``) to window-local ones.
+
+    Returns ``(wy, wx)`` when the point lies inside ``win``, else ``None``.
+    Useful for click hit-testing in modal windows, since ``getmouse``
+    reports absolute screen coordinates regardless of the input window.
+    """
+    beg_y, beg_x = win.getbegyx()
+    wy, wx = y - beg_y, x - beg_x
+    max_y, max_x = win.getmaxyx()
+    if 0 <= wy < max_y and 0 <= wx < max_x:
+        return wy, wx
+    return None

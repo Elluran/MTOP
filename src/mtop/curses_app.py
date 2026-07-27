@@ -44,8 +44,11 @@ from mtop.ui.free_nodes_screen import show_free_nodes_screen
 from mtop.ui.tabs import (
     ALWAYS_ENABLED,
     TAB_DEFS,
+    draw_hints,
     draw_tabs,
     enabled_tab_keys,
+    hint_at,
+    tab_at,
     tab_enabled,
     tab_for_number,
 )
@@ -96,6 +99,18 @@ SORT_KEYS = {
 
 DEFAULT_SORT_COLUMN = "Created"
 DEFAULT_SORT_DESCENDING = True
+
+# Footer hint actions mapped to the keypress that triggers them, so a mouse
+# click on a hint can be dispatched through the normal key handling.
+FOOTER_HINT_KEYS = {
+    "filter": ord("\t"),
+    "search": ord("/"),
+    "sort": ord("S"),
+    "columns": ord("C"),
+}
+
+# Row where the Settings tab draws its first editable field.
+SETTINGS_FIELDS_TOP = 3
 
 
 def setup_colors():
@@ -174,6 +189,9 @@ class JobMonitor:
         # (in jobs_window coordinates) recorded by the last draw_job_list.
         self.job_name_col_width = 0
         self.job_row_spans = []
+        # Clickable footer hints: (action, start_x, end_x) spans recorded by
+        # the last draw_footer.
+        self.footer_hint_spans = []
         # Transient footer notice (e.g. "Copied: <job>") with an expiry.
         self.notice_text = None
         self.notice_until = 0.0
@@ -434,7 +452,7 @@ class JobMonitor:
                 ),
             }
             label_w = max(len(field) for field in fields)
-            start_row = 3
+            start_row = SETTINGS_FIELDS_TOP
             for i, field in enumerate(fields):
                 attr = curses.color_pair(1) if i == selected else curses.color_pair(2)
                 text = f"  {field.ljust(label_w)} : {values.get(field, '—')}"
@@ -607,21 +625,36 @@ class JobMonitor:
                 continue
             if dest:
                 return dest
+            edit_field = None
             if key == curses.KEY_UP:
                 selected = (selected - 1) % len(fields)
             elif key == curses.KEY_DOWN:
                 selected = (selected + 1) % len(fields)
             elif key == curses.KEY_MOUSE:
-                direction = wheel_direction()
+                event = mouse_event()
+                direction = wheel_direction(event)
                 if direction:
                     selected = (selected + direction) % len(fields)
+                elif event is not None and is_left_click(event[2]):
+                    click_x, click_y = event[0], event[1]
+                    height, width = self.stdscr.getmaxyx()
+                    if click_y == height - 1:
+                        dest = tab_at(click_x, width)
+                        if dest and dest != "settings":
+                            return dest
+                    else:
+                        index = click_y - SETTINGS_FIELDS_TOP
+                        if 0 <= index < len(fields):
+                            selected = index
+                            edit_field = fields[index]
             elif key in (ord("\n"), curses.KEY_ENTER):
-                field = fields[selected]
-                if field == "Workspace":
+                edit_field = fields[selected]
+            if edit_field:
+                if edit_field == "Workspace":
                     self._edit_workspace_field()
-                elif field == "Allocation":
+                elif edit_field == "Allocation":
                     self._edit_allocation_field()
-                elif field == "Queue":
+                elif edit_field == "Queue":
                     self._edit_queue_field()
                 else:
                     self._edit_tabs_field()
@@ -891,18 +924,30 @@ class JobMonitor:
         return draw_tabs(self.stdscr, row, active=active)
 
     def draw_footer(self):
-        """Draw the footer: tabs on the bottom-left, statuses on the right."""
+        """Draw the footer: tabs on the bottom-left, statuses on the right.
+
+        Tabs and the actionable hints (filters/search/sort/columns) are
+        clickable; the hint click spans are recorded in footer_hint_spans.
+        """
         height, width = self.stdscr.getmaxyx()
         status = self.filter_label()
         filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
         status_text = f"[{status}]{filter_text}"
         esc_hint = "Esc: clear search" if self.search_query else "Ctrl+C: quit"
-        hints = (
-            f"Tab filters · / search · "
-            f"S sort · C columns · ↑↓ select · N nodes · Enter · {esc_hint}"
-        )
+        # (text, action) hint segments; None action = informational only.
         if self.notice_text and time.monotonic() < self.notice_until:
-            hints = self.notice_text
+            hint_segments = [(self.notice_text, None)]
+        else:
+            hint_segments = [
+                ("Tab filters", "filter"),
+                ("/ search", "search"),
+                ("S sort", "sort"),
+                ("C columns", "columns"),
+                ("↑↓ select", None),
+                ("N nodes", None),
+                ("Enter", None),
+                (esc_hint, None),
+            ]
         row = height - 1
 
         # Tabs panel in the bottom-left corner.
@@ -924,16 +969,11 @@ class JobMonitor:
         # Hints fill the space between the tabs and the statuses.
         hint_x = tabs_end + 2
         hint_space = status_x - hint_x - 1
-        try:
-            if hint_space > 0:
-                self.stdscr.addstr(
-                    row,
-                    hint_x,
-                    hints[:hint_space],
-                    curses.color_pair(6),
-                )
-        except curses.error:
-            pass
+        self.footer_hint_spans = (
+            draw_hints(self.stdscr, row, hint_x, hint_segments, hint_space)
+            if hint_space > 0
+            else []
+        )
 
     @staticmethod
     def _usage_text(used, total):
@@ -1268,7 +1308,21 @@ class JobMonitor:
                     and event is not None
                     and is_left_click(event[2])
                 ):
-                    self.copy_job_name_at(event[0], event[1])
+                    click_x, click_y = event[0], event[1]
+                    height, width = self.stdscr.getmaxyx()
+                    if click_y == height - 1:
+                        # Footer row: tabs switch views, hints dispatch the
+                        # equivalent keypress through the normal handling.
+                        dest = tab_at(click_x, width)
+                        if dest and dest != "jobs":
+                            if self._switch_view(dest) == "quit":
+                                break
+                        elif dest is None:
+                            action = hint_at(self.footer_hint_spans, click_x)
+                            if action is not None:
+                                curses.ungetch(FOOTER_HINT_KEYS[action])
+                    else:
+                        self.copy_job_name_at(click_x, click_y)
             elif key in (ord("\n"), curses.KEY_ENTER) and self.jobs_data:
                 job_name = self.jobs_data[self.selected_job].get("job_name")
                 if job_name:

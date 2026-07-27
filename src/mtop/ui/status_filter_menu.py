@@ -1,6 +1,6 @@
 import curses
 
-from mtop.ui.mouse import wheel_direction
+from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
 
 
 def show_filter_menu(
@@ -30,6 +30,7 @@ def show_filter_menu(
     Controls:
         ↑/↓    Move between items
         Enter  Toggle the highlighted item
+        Click  Toggle the item under the mouse
         a      Toggle all on / all off (checkbox sections only)
         Esc    Close the menu
 
@@ -107,6 +108,14 @@ def show_filter_menu(
         else:
             selected.add(key_tuple)
 
+    def apply_change():
+        """Notify the live-update callback after a selection change."""
+        if on_change:
+            on_change(set(selected))
+            menu_win.touchwin()
+            menu_win.noutrefresh()
+            curses.doupdate()
+
     while True:
         menu_win.erase()
         menu_win.box()
@@ -139,26 +148,32 @@ def show_filter_menu(
         elif key == curses.KEY_DOWN and item_rows:
             cursor = (cursor + 1) % len(item_rows)
         elif key == curses.KEY_MOUSE and item_rows:
-            direction = wheel_direction()
+            event = mouse_event()
+            direction = wheel_direction(event)
             if direction:
                 cursor = (cursor + direction) % len(item_rows)
+            elif event is not None and is_left_click(event[2]):
+                coords = window_coords(menu_win, event[0], event[1])
+                if coords is not None:
+                    wy, wx = coords
+                    row_index = wy - rows_top + top
+                    if (
+                        0 < wx < menu_width - 1
+                        and 0 <= row_index < len(rows)
+                        and rows[row_index][0] == "item"
+                    ):
+                        cursor = item_rows.index(row_index)
+                        toggle_current()
+                        apply_change()
         elif key in (ord("\n"), curses.KEY_ENTER) and item_rows:
             toggle_current()
-            if on_change:
-                on_change(set(selected))
-                menu_win.touchwin()
-                menu_win.noutrefresh()
-                curses.doupdate()
+            apply_change()
         elif key in (ord("a"), ord("A")):
             if all_selected():
                 selected -= toggle_keys
             else:
                 selected |= toggle_keys
-            if on_change:
-                on_change(set(selected))
-                menu_win.touchwin()
-                menu_win.noutrefresh()
-                curses.doupdate()
+            apply_change()
         elif key == 27:  # ESC
             menu_win.clear()
             del menu_win

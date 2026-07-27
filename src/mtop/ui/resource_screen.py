@@ -9,8 +9,21 @@ from mtop.text_utils import truncate_text, wrap_text
 from mtop.ui.action_menu import show_confirmation_dialog
 from mtop.ui.notifications import show_notification
 from mtop.ui.status_filter_menu import show_filter_menu
-from mtop.ui.mouse import wheel_direction
-from mtop.ui.tabs import draw_tabs, tab_for_number
+from mtop.ui.mouse import (
+    is_left_click,
+    mouse_event,
+    wheel_direction,
+    window_coords,
+)
+from mtop.ui.tabs import draw_hints, draw_tabs, hint_at, tab_at, tab_for_number
+
+# Footer hint actions mapped to the keypress that triggers them, so a click
+# can be dispatched through the normal key handling of the view.
+HINT_KEYS = {
+    "filters": ord("f"),
+    "search": ord("/"),
+    "refresh": ord("r"),
+}
 
 
 def _age(value):
@@ -291,18 +304,35 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
             )
         menu_win.refresh()
         key = menu_win.getch()
+        activated = None
         if key == curses.KEY_UP and selected_option_idx > 0:
             selected_option_idx -= 1
         elif key == curses.KEY_DOWN and selected_option_idx < len(options) - 1:
             selected_option_idx += 1
         elif key == curses.KEY_MOUSE:
-            direction = wheel_direction()
+            event = mouse_event()
+            direction = wheel_direction(event)
             if direction < 0 and selected_option_idx > 0:
                 selected_option_idx -= 1
             elif direction > 0 and selected_option_idx < len(options) - 1:
                 selected_option_idx += 1
+            elif direction == 0 and event is not None and is_left_click(event[2]):
+                coords = window_coords(menu_win, event[0], event[1])
+                if coords is not None:
+                    wy, wx = coords
+                    option_idx = wy - current_line
+                    if 0 < wx < menu_width - 1 and 0 <= option_idx < len(options):
+                        selected_option_idx = option_idx
+                        activated = option_idx
         elif key in (10, 13, curses.KEY_ENTER):
-            choice = options[selected_option_idx]
+            activated = selected_option_idx
+        elif key == 27:
+            break
+        elif key in [ord(str(i)) for i in range(1, len(options) + 1)]:
+            selected_option_idx = int(chr(key)) - 1
+
+        if activated is not None:
+            choice = options[activated]
             if choice == "Close":
                 break
             notebook_id = row.get("id")
@@ -347,10 +377,6 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
                         ),
                     )
                 return
-        elif key == 27:
-            break
-        elif key in [ord(str(i)) for i in range(1, len(options) + 1)]:
-            selected_option_idx = int(chr(key)) - 1
 
     menu_win.clear()
     del menu_win
@@ -474,6 +500,8 @@ def show_resource_screen(
     refresh = {"pending": False, "data": None}
     refresh_lock = threading.Lock()
     last_scheduled = 0.0
+    # Click spans of the actionable footer hints, refreshed by every draw.
+    footer_spans = []
 
     def load(force=False):
         nonlocal last_scheduled
@@ -558,10 +586,17 @@ def show_resource_screen(
                 pass
 
         selected[mode] = min(selected[mode], max(0, len(rows) - 1))
-        footer = (
-            "↑↓ select · Enter details · Tab/f filters · </> GPU sort · "
-            "/ search · r refresh · Ctrl+C quit"
-        )
+        # (text, action) hint segments; actions are hit-tested on mouse
+        # clicks and dispatched as the equivalent keypress (see HINT_KEYS).
+        segments = [
+            ("↑↓ select", None),
+            ("Enter details", None),
+            ("Tab/f filters", "filters"),
+            ("</> GPU sort", None),
+            ("/ search", "search"),
+            ("r refresh", "refresh"),
+            ("Ctrl+C quit", None),
+        ]
         row = height - 1
         try:
             if mode == "nodes":
@@ -571,12 +606,14 @@ def show_resource_screen(
             # Tabs panel in the bottom-left corner, matching the jobs screen.
             tabs_end = draw_tabs(stdscr, row, active=mode)
             hint_x = tabs_end + 2
+            footer_spans[:] = []
             if hint_x < width - 1:
-                stdscr.addstr(
+                footer_spans[:] = draw_hints(
+                    stdscr,
                     row,
                     hint_x,
-                    footer[: max(0, width - 1 - hint_x)],
-                    curses.color_pair(6),
+                    segments,
+                    max(0, width - 1 - hint_x),
                 )
         except curses.error:
             pass
@@ -669,11 +706,25 @@ def show_resource_screen(
         elif key == curses.KEY_DOWN and selected[mode] < len(rows) - 1:
             selected[mode] += 1
         elif key == curses.KEY_MOUSE:
-            direction = wheel_direction()
+            event = mouse_event()
+            direction = wheel_direction(event)
             if direction < 0 and selected[mode] > 0:
                 selected[mode] -= 1
             elif direction > 0 and selected[mode] < len(rows) - 1:
                 selected[mode] += 1
+            elif direction == 0 and event is not None and is_left_click(event[2]):
+                click_x, click_y = event[0], event[1]
+                height, width = stdscr.getmaxyx()
+                if click_y == height - 1:
+                    dest = tab_at(click_x, width)
+                    if dest in ("jupyter", "nodes"):
+                        mode = dest
+                    elif dest:
+                        return dest
+                    else:
+                        action = hint_at(footer_spans, click_x)
+                        if action is not None:
+                            curses.ungetch(HINT_KEYS[action])
         elif key in (10, 13, curses.KEY_ENTER) and rows:
             if mode == "nodes":
                 _show_node_details(stdscr, rows[selected[mode]])

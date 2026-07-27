@@ -6,7 +6,7 @@ from mtop.config import config as cfg
 from mtop.ssh import ssh_command
 from mtop.ui.logs_screen import show_logs_screen
 from mtop.ui.notifications import show_notification
-from mtop.ui.mouse import wheel_direction
+from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
 
 
 def show_confirmation_dialog(
@@ -64,29 +64,36 @@ def show_confirmation_dialog(
 
         key = dialog_win.getch()
 
+        confirmed = None
         if key == curses.KEY_UP and selected_option > 0:
             selected_option -= 1
         elif key == curses.KEY_DOWN and selected_option < len(options) - 1:
             selected_option += 1
         elif key == curses.KEY_MOUSE:
-            direction = wheel_direction()
+            event = mouse_event()
+            direction = wheel_direction(event)
             if direction < 0 and selected_option > 0:
                 selected_option -= 1
             elif direction > 0 and selected_option < len(options) - 1:
                 selected_option += 1
+            elif direction == 0 and event is not None and is_left_click(event[2]):
+                coords = window_coords(dialog_win, event[0], event[1])
+                if coords is not None:
+                    wy, wx = coords
+                    option_idx = wy - 7
+                    if 0 < wx < dialog_width - 1 and 0 <= option_idx < len(options):
+                        confirmed = option_idx == 0  # True if "Yes" clicked
         elif key == ord("\n") or key == curses.KEY_ENTER:
-            result = selected_option == 0  # True if "Yes" selected
-            dialog_win.clear()
-            del dialog_win
-            return result
+            confirmed = selected_option == 0  # True if "Yes" selected
         elif key in [ord("y"), ord("Y")]:
-            dialog_win.clear()
-            del dialog_win
-            return True
+            confirmed = True
         elif key in [ord("n"), ord("N"), 27]:  # N, n, or ESC
+            confirmed = False
+
+        if confirmed is not None:
             dialog_win.clear()
             del dialog_win
-            return False
+            return confirmed
 
 
 def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
@@ -240,17 +247,34 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
 
         if key == -1:  # timeout tick — just redraw
             continue
+        activated = None
         if key == curses.KEY_UP and selected_option_idx > 0:
             selected_option_idx -= 1
         elif key == curses.KEY_DOWN and selected_option_idx < len(options) - 1:
             selected_option_idx += 1
         elif key == curses.KEY_MOUSE:
-            direction = wheel_direction()
+            event = mouse_event()
+            direction = wheel_direction(event)
             if direction < 0 and selected_option_idx > 0:
                 selected_option_idx -= 1
             elif direction > 0 and selected_option_idx < len(options) - 1:
                 selected_option_idx += 1
+            elif direction == 0 and event is not None and is_left_click(event[2]):
+                coords = window_coords(menu_win, event[0], event[1])
+                if coords is not None:
+                    wy, wx = coords
+                    option_idx = wy - options_row
+                    if 0 < wx < menu_width - 1 and 0 <= option_idx < len(options):
+                        selected_option_idx = option_idx
+                        activated = option_idx
         elif key == ord("\n") or key == curses.KEY_ENTER:
+            activated = selected_option_idx
+        elif key == 27:  # ESC
+            break
+        elif key in [ord(str(i)) for i in range(1, 7)]:
+            selected_option_idx = int(chr(key)) - 1
+
+        if activated is not None:
             if curr_option() == "Restart Job":
                 menu_win.clear()
                 del menu_win
@@ -308,10 +332,6 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
                     show_notification(stdscr, f"SSH failed: {error}")
             elif curr_option() == "Close":
                 break
-        elif key == 27:  # ESC
-            break
-        elif key in [ord(str(i)) for i in range(1, 7)]:
-            selected_option_idx = int(chr(key)) - 1
 
     menu_win.clear()
     del menu_win

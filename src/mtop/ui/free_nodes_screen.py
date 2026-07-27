@@ -15,8 +15,8 @@ from collections import defaultdict
 import requests
 
 from mtop.cloud import nodes
-from mtop.ui.mouse import wheel_direction
-from mtop.ui.tabs import draw_tabs, tab_for_number
+from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction
+from mtop.ui.tabs import draw_tabs, tab_at, tab_for_number
 
 
 def _kind(pod: dict) -> str:
@@ -292,19 +292,29 @@ def show_free_nodes_screen(
             destination = dest
             break
 
-        if report_lines is not None:
+        if key == curses.KEY_MOUSE:
+            event = mouse_event()
+            direction = wheel_direction(event)
+            if direction == 0 and event is not None and is_left_click(event[2]):
+                click_x, click_y = event[0], event[1]
+                if click_y == height - 1:
+                    dest = tab_at(click_x, width)
+                    if dest and dest != "queue":
+                        destination = dest
+                        break
+            elif report_lines is not None:
+                max_scroll = max(0, len(report_lines) - (height - 3))
+                if direction < 0:
+                    scroll_pos = max(0, scroll_pos - 3)
+                elif direction > 0:
+                    scroll_pos = min(max_scroll, scroll_pos + 3)
+        elif report_lines is not None:
             visible_lines = height - 3
             max_scroll = max(0, len(report_lines) - visible_lines)
             if key == curses.KEY_UP and scroll_pos > 0:
                 scroll_pos -= 1
             elif key == curses.KEY_DOWN and scroll_pos < max_scroll:
                 scroll_pos += 1
-            elif key == curses.KEY_MOUSE:
-                direction = wheel_direction()
-                if direction < 0:
-                    scroll_pos = max(0, scroll_pos - 3)
-                elif direction > 0:
-                    scroll_pos = min(max_scroll, scroll_pos + 3)
             elif key == curses.KEY_PPAGE:
                 scroll_pos = max(0, scroll_pos - visible_lines)
             elif key == curses.KEY_NPAGE:

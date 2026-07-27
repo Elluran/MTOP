@@ -1,14 +1,15 @@
 import curses
 
-from mtop.ui.mouse import wheel_direction
+from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
 
 
 def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
     """Show a blocking, single-select startup menu of workspaces.
 
     Used on launch when no workspace (``region``) is configured yet. Unlike the
-    filter menu, a choice is mandatory: Enter confirms the highlighted item and
-    Esc/Ctrl+C aborts (returns None) so the caller can exit.
+    filter menu, a choice is mandatory: Enter confirms the highlighted item,
+    a left click chooses the item under the mouse directly, and Esc/Ctrl+C
+    aborts (returns None) so the caller can exit.
 
     Args:
         stdscr: The main curses screen.
@@ -68,9 +69,18 @@ def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
         elif key == curses.KEY_DOWN:
             cursor = (cursor + 1) % len(workspaces)
         elif key == curses.KEY_MOUSE:
-            direction = wheel_direction()
+            event = mouse_event()
+            direction = wheel_direction(event)
             if direction:
                 cursor = (cursor + direction) % len(workspaces)
+            elif event is not None and is_left_click(event[2]):
+                coords = window_coords(menu_win, event[0], event[1])
+                if coords is not None:
+                    wy, wx = coords
+                    index = wy - rows_top + top
+                    if 0 < wx < menu_width - 1 and 0 <= index < len(workspaces):
+                        menu_win.clear()
+                        return workspaces[index]
         elif key in (ord("\n"), curses.KEY_ENTER):
             menu_win.clear()
             return workspaces[cursor]
