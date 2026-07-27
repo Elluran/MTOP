@@ -4,5 +4,6 @@ token.json
 *.egg-info
 creds.toml
 config.toml
+.vscode
 
 debug.log
