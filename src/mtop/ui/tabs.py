@@ -1,8 +1,9 @@
 """Shared tab panel drawn at the bottom of every view.
 
 The tab order and labels live here so every screen (jobs, queue, jupyter,
-nodes, settings) renders the same panel. A view highlights its own key and
-returns one of these keys (or ``"quit"``) to ask the caller to switch tabs.
+nodes, tags, settings) renders the same panel. A view highlights its own key
+and returns one of these keys (or ``"quit"``) to ask the caller to switch
+tabs.
 
 Tabs can be disabled in the Settings tab (persisted as ``tabs`` in
 config.toml). Only enabled tabs are drawn, and their number shortcuts adapt
@@ -26,6 +27,7 @@ TAB_DEFS = [
     ("queue", "Queue"),
     ("jupyter", "Jupyter"),
     ("nodes", "Nodes"),
+    ("tags", "Tags"),
     ("settings", "Settings"),
 ]
 

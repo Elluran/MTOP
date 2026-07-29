@@ -19,8 +19,9 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 - **Queue view (`2` / `Q`)** — Scrollable free-nodes report for the configured `queue_name`: allocation name, queue, node count, GPUs available (counting `shared`-queue GPUs as free since they're pre-empted when the owner needs the node), and per-node detail grouped by occupancy (fully-free nodes, then `1/8`…`8/8`), listing each node with the queue's own tasks (and own `shared` tasks), with the job description shown after each known task name. The node data is requested **once**, when the tab is opened. Scroll with ↑↓/wheel, PgUp/PgDn, Home/End.
 - **Jupyter view (`3`)** — Lists Jupyter servers from queues selected in the main Tab filter, with status, node, GPU, owner and age.
 - **Nodes view (`4`)** — Lists nodes owned by queues selected in the main Tab filter, with physical/effective GPU availability and known workspace workloads. Tab/F filters all/used/full/partial/free, workload type and queue; Enter opens node details.
+- **Tags view (`5`)** — Sums the GPUs of **running** jobs per project tag found in job descriptions (`#1234` or `#ID1234`; the `ID` prefix is case-insensitive and normalized, the first tag in a description wins; untagged jobs form a `(no tag)` bucket) over the queues chosen in the view's Tab filter (multi-select, initialized from the Jobs-tab queue selection, not persisted). A colorful share bar at the top gives each tag a segment proportional to its share of the total; table rows are colored like their segments and act as the legend. Tag colors are assigned on first sight and stay fixed for the session (they don't reshuffle when jobs start/stop). Tag rows are selectable (↑↓/wheel/click): Enter expands a tag into the tree of its running jobs (GPUs + description each; a click on a tag row toggles it too), and Enter on a job opens the same action menu as on the Jobs tab (logs, NFS logs, SSH rank 0, restart, stop; priorities and nodes are enriched like on the Jobs tab). `T` toggles the bar's total between GPUs used by running jobs and the GPU **capacity of the selected queues** (summed per owner queue from the cluster snapshot; the `shared` queue owns no nodes — it is an overlay over the whole allocation, so it stands for all allocation GPUs and is never double counted), with the unused remainder drawn as a dim segment; the Share column follows the same total. Header row matches the Jobs view; jobs refresh in the background via the shared cached `list_jobs`.
 - **Settings view (`5`)** — Lists the current **Workspace**, **Allocation**, **Queue**, and enabled **Tabs** as editable fields. Pressing Enter on a field opens a modal menu to choose a variant (single-select for workspaces from the built-in list, allocations from `workspace_access`, and queues that own at least one node; multi-select for the bottom-panel tabs, Settings excluded). Choices are persisted to `config.toml`; scope changes reset caches. Choosing a new allocation whose current queue no longer applies prompts for a queue as well.
-- **Configurable tabs** — The bottom-panel tabs (Jobs, Queue, Jupyter, Nodes) can be enabled/disabled from the Settings view (`tabs` in `config.toml`; absent means all). Only enabled tabs are drawn, and their number shortcuts adapt to the enabled set (1..N in display order). Settings is not among the options and always stays enabled (it is the only way back to the tab configuration). Disabling Jobs only hides its tab and number shortcut — the main view still shows the job list.
+- **Configurable tabs** — The bottom-panel tabs (Jobs, Queue, Jupyter, Nodes, Tags) can be enabled/disabled from the Settings view (`tabs` in `config.toml`; absent means all). Only enabled tabs are drawn, and their number shortcuts adapt to the enabled set (1..N in display order). Settings is not among the options and always stays enabled (it is the only way back to the tab configuration). Disabling Jobs only hides its tab and number shortcut — the main view still shows the job list.
 - **Per-job actions** (Enter on a job):
   - View status, priority, queue and assigned nodes
   - View logs via the API
@@ -63,7 +64,8 @@ mtop/
         ├── logs_screen.py  # Scrollable log viewer
         ├── resource_screen.py  # Nodes/Jupyter views and details; clickable footer tabs+hints
         ├── free_nodes_screen.py  # Queue view: scrollable free-nodes report; clickable footer tabs
-        ├── tabs.py           # Shared bottom tab panel (Jobs, Queue, Jupyter, Nodes, Settings); enabled tabs + dynamic number shortcuts from config ``tabs``; click hit-testing for tabs & footer hints
+        ├── tags_screen.py    # Tags view: per-tag GPU usage of running jobs, colorful share bar (T toggles used/capacity total), queue filter (Tab); session-stable tag colors; expandable tag→jobs tree with the Jobs-tab action menu
+        ├── tabs.py           # Shared bottom tab panel (Jobs, Queue, Jupyter, Nodes, Tags, Settings); enabled tabs + dynamic number shortcuts from config ``tabs``; click hit-testing for tabs & footer hints
         └── notifications.py
 ```
 
@@ -84,7 +86,7 @@ mtop/
 | `S` | Open sort menu (column single-select among visible columns; ascending/descending) — persisted to config |
 | `C` | Open columns menu (multi-select of visible table columns) — persisted to config |
 | `/` | Search / filter |
-| `1`–`5` | Switch to the tab with that number (numbers adapt to enabled tabs; defaults: `1` Jobs, `2`/`Q` Queue, `3` Jupyter, `4` Nodes, `5` Settings) |
+| `1`–`6` | Switch to the tab with that number (numbers adapt to enabled tabs; defaults: `1` Jobs, `2`/`Q` Queue, `3` Jupyter, `4` Nodes, `5` Tags, `6` Settings) |
 | Esc | Back / close |
 | Ctrl+C | Quit |
 

@@ -17,7 +17,9 @@ class TabSpansTest(unittest.TestCase):
         with _all_tabs():
             spans = tab_spans(80)
         keys = [key for key, _, _, _ in spans]
-        self.assertEqual(keys, ["jobs", "queue", "jupyter", "nodes", "settings"])
+        self.assertEqual(
+            keys, ["jobs", "queue", "jupyter", "nodes", "tags", "settings"]
+        )
         # Spans are contiguous and start at column 1.
         self.assertEqual(spans[0][2], 1)
         for (_, _, _, end), (_, _, next_start, _) in zip(spans, spans[1:]):

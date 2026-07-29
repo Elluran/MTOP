@@ -41,6 +41,7 @@ from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.workspace_menu import show_workspace_menu
 from mtop.ui.resource_screen import show_resource_screen
 from mtop.ui.free_nodes_screen import show_free_nodes_screen
+from mtop.ui.tags_screen import show_tags_screen
 from mtop.ui.tabs import (
     ALWAYS_ENABLED,
     TAB_DEFS,
@@ -604,7 +605,7 @@ class JobMonitor:
         a modal single-select menu opened with Enter.
 
         Returns the key of the tab to switch to ("jobs", "queue", "jupyter",
-        "nodes") or "quit".
+        "nodes", "tags") or "quit".
         """
         setup_colors()
         self.stdscr.nodelay(False)
@@ -779,17 +780,35 @@ class JobMonitor:
             job_labels=self._job_labels(),
         )
 
+    def open_tags_view(self):
+        """Tags tab: GPUs of running jobs grouped by description #tag.
+
+        The queue filter is initialized from the queues visible on the Jobs
+        tab. Returns the next tab key or "quit".
+        """
+        allowed_queues = set(self.visible_queues())
+        if not self.known_queues and getattr(cfg, "queue_name", None):
+            allowed_queues.add(cfg.queue_name)
+        return show_tags_screen(
+            self.stdscr,
+            self.allocation_name,
+            initial_queues=allowed_queues,
+            header=self.header_prefix + self.header_suffix,
+        )
+
     def _switch_view(self, target):
         """Run tab views until the user returns to the Jobs tab or quits.
 
         Each view returns the key of the tab to switch to next ("jobs",
-        "queue", "jupyter", "nodes", "settings") or "quit".
+        "queue", "jupyter", "nodes", "tags", "settings") or "quit".
         """
         while target not in ("jobs", "quit"):
             if target == "settings":
                 target = self.open_settings_view()
             elif target == "queue":
                 target = self.open_queue_view()
+            elif target == "tags":
+                target = self.open_tags_view()
             else:  # "jupyter" / "nodes"
                 target = self.open_resource_view(target)
         self.stdscr.nodelay(False)
