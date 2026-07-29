@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
+from helpers import all_tabs, make_stdscr
 import mtop.ui.tags_screen as tags_screen
 from mtop.ui.tags_screen import (
     aggregate_tags,
@@ -242,19 +243,11 @@ class TagColorTest(unittest.TestCase):
         self.assertEqual(tag_color_index("#8") % 7, 0)
 
 
-def _all_tabs():
-    """Force the default all-tabs-enabled config for navigation tests."""
-    return mock.patch("mtop.ui.tabs.cfg.tabs", None, create=True)
-
-
 @patch("curses.color_pair", return_value=0)
 @patch("curses.init_pair")
 class TagsScreenTest(unittest.TestCase):
     def _stdscr(self, keys):
-        stdscr = MagicMock()
-        stdscr.getmaxyx.return_value = (24, 80)
-        stdscr.getch.side_effect = keys
-        return stdscr
+        return make_stdscr(keys)
 
     def test_tab_switch_returns_destination(
         self, mock_init_pair, mock_color_pair
@@ -263,7 +256,7 @@ class TagsScreenTest(unittest.TestCase):
             _job("j1", "run #100", 8),
             _job("j2", "run #200", 4, queue="q2"),
         ]
-        with _all_tabs(), patch(
+        with all_tabs(), patch(
             "mtop.ui.tags_screen.list_jobs", return_value={"jobs": jobs}
         ):
             # '3' is the Jupyter tab with all tabs enabled.
@@ -274,7 +267,7 @@ class TagsScreenTest(unittest.TestCase):
     def test_own_tab_number_stays_then_esc_returns_jobs(
         self, mock_init_pair, mock_color_pair
     ):
-        with _all_tabs(), patch(
+        with all_tabs(), patch(
             "mtop.ui.tags_screen.list_jobs", return_value={"jobs": []}
         ):
             # '5' is the Tags tab itself (ignored), then Esc goes back.
@@ -296,7 +289,7 @@ class TagsScreenTest(unittest.TestCase):
             stdscr.addstr.reset_mock()
             return {(0, "q2")}
 
-        with _all_tabs(), patch(
+        with all_tabs(), patch(
             "mtop.ui.tags_screen.list_jobs", return_value={"jobs": jobs}
         ), patch(
             "mtop.ui.tags_screen.show_filter_menu", side_effect=fake_menu
@@ -314,7 +307,7 @@ class TagsScreenTest(unittest.TestCase):
         self.assertTrue(any("queues: q2" in text for text in drawn))
 
     def test_ctrl_c_quits(self, mock_init_pair, mock_color_pair):
-        with _all_tabs(), patch(
+        with all_tabs(), patch(
             "mtop.ui.tags_screen.list_jobs", return_value={"jobs": []}
         ):
             stdscr = self._stdscr([3])
@@ -340,7 +333,7 @@ class TagsScreenTest(unittest.TestCase):
             "error": None,
         }
         stdscr = self._stdscr([ord("T"), 27])
-        with _all_tabs(), patch(
+        with all_tabs(), patch(
             "mtop.ui.tags_screen.list_jobs", return_value={"jobs": jobs}
         ), patch(
             "mtop.ui.tags_screen.nodes.get_cluster_snapshot",
@@ -370,7 +363,7 @@ class TagsScreenTest(unittest.TestCase):
         # Enter on the tag row expands it, Down selects the first job,
         # Enter opens its action menu, Esc goes back.
         stdscr = self._stdscr([10, curses.KEY_DOWN, 10, 27])
-        with _all_tabs(), patch(
+        with all_tabs(), patch(
             "mtop.ui.tags_screen.list_jobs", return_value={"jobs": jobs}
         ), patch(
             "mtop.ui.tags_screen.show_action_menu"
@@ -400,7 +393,7 @@ class TagsScreenTest(unittest.TestCase):
         jobs = [_job("j1", "run #100", 8)]
         # Enter expands, Enter on the same (still selected) tag collapses.
         stdscr = self._stdscr([10, 10, 27])
-        with _all_tabs(), patch(
+        with all_tabs(), patch(
             "mtop.ui.tags_screen.list_jobs", return_value={"jobs": jobs}
         ), patch("mtop.ui.tags_screen.show_action_menu") as mock_menu:
             result = show_tags_screen(stdscr, "alloc")

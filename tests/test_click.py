@@ -3,18 +3,14 @@ import unittest
 from unittest import mock
 from unittest.mock import MagicMock
 
+from helpers import all_tabs, make_mock_win, make_stdscr
 from mtop.ui.mouse import window_coords
 from mtop.ui.tabs import draw_hints, draw_tabs, hint_at, tab_at, tab_spans
 
 
-def _all_tabs():
-    """Force the default all-tabs-enabled config for layout tests."""
-    return mock.patch("mtop.ui.tabs.cfg.tabs", None, create=True)
-
-
 class TabSpansTest(unittest.TestCase):
     def test_spans_cover_all_tabs_left_to_right(self):
-        with _all_tabs():
+        with all_tabs():
             spans = tab_spans(80)
         keys = [key for key, _, _, _ in spans]
         self.assertEqual(
@@ -26,14 +22,14 @@ class TabSpansTest(unittest.TestCase):
             self.assertEqual(end, next_start)
 
     def test_tab_at_hits_each_tab(self):
-        with _all_tabs():
+        with all_tabs():
             for key, _, start, end in tab_spans(80):
                 self.assertEqual(tab_at(start, 80), key)
                 self.assertEqual(tab_at(end - 1, 80), key)
                 self.assertIsNone(tab_at(end, 80) if key == "settings" else None)
 
     def test_tab_at_returns_none_outside_tabs(self):
-        with _all_tabs():
+        with all_tabs():
             self.assertIsNone(tab_at(0, 80))
             self.assertIsNone(tab_at(79, 80))
 
@@ -46,14 +42,14 @@ class TabSpansTest(unittest.TestCase):
             self.assertEqual(tab_at(spans[1][2], 80), "settings")
 
     def test_narrow_screen_truncates(self):
-        with _all_tabs():
+        with all_tabs():
             spans = tab_spans(10)
             self.assertTrue(all(end <= 10 for _, _, _, end in spans))
 
     def test_draw_tabs_matches_spans(self):
         stdscr = MagicMock()
         stdscr.getmaxyx.return_value = (24, 80)
-        with _all_tabs():
+        with all_tabs():
             spans = tab_spans(80)
             with mock.patch("curses.color_pair", return_value=0):
                 end_x = draw_tabs(stdscr, 23, active="jobs")
@@ -124,20 +120,6 @@ class WindowCoordsTest(unittest.TestCase):
         self.assertIsNone(window_coords(win, 10, 25))
 
 
-def _mock_win(height, width, y, x, keys):
-    win = MagicMock()
-    win.getmaxyx.return_value = (height, width)
-    win.getbegyx.return_value = (y, x)
-    win.getch.side_effect = keys
-    return win
-
-
-def _stdscr():
-    stdscr = MagicMock()
-    stdscr.getmaxyx.return_value = (24, 80)
-    return stdscr
-
-
 @mock.patch("curses.color_pair", return_value=0)
 class FilterMenuClickTest(unittest.TestCase):
     def _menu_geometry(self, rows_count):
@@ -150,13 +132,13 @@ class FilterMenuClickTest(unittest.TestCase):
 
         # rows: header + 2 items -> items at local rows 5 and 6 (rows_top=4).
         menu_h, menu_w, menu_y, menu_x = self._menu_geometry(3)
-        win = _mock_win(menu_h, menu_w, menu_y, menu_x, [curses.KEY_MOUSE, 27])
+        win = make_mock_win(menu_h, menu_w, menu_y, menu_x, [curses.KEY_MOUSE, 27])
         # Click "Failed" (local row 6, col 2).
         click = (menu_x + 2, menu_y + 6, curses.BUTTON1_CLICKED)
         with mock.patch.object(sfm.curses, "newwin", return_value=win):
             with mock.patch.object(sfm, "mouse_event", return_value=click):
                 result = sfm.show_filter_menu(
-                    _stdscr(),
+                    make_stdscr(),
                     [("Statuses", ["Running", "Failed"])],
                     {(0, "Running")},
                 )
@@ -166,13 +148,13 @@ class FilterMenuClickTest(unittest.TestCase):
         from mtop.ui import status_filter_menu as sfm
 
         menu_h, menu_w, menu_y, menu_x = self._menu_geometry(3)
-        win = _mock_win(menu_h, menu_w, menu_y, menu_x, [curses.KEY_MOUSE, 27])
+        win = make_mock_win(menu_h, menu_w, menu_y, menu_x, [curses.KEY_MOUSE, 27])
         # Click the header row (local row 4, i.e. rows_top).
         click = (menu_x + 2, menu_y + 4, curses.BUTTON1_CLICKED)
         with mock.patch.object(sfm.curses, "newwin", return_value=win):
             with mock.patch.object(sfm, "mouse_event", return_value=click):
                 result = sfm.show_filter_menu(
-                    _stdscr(),
+                    make_stdscr(),
                     [("Statuses", ["Running", "Failed"])],
                     {(0, "Running")},
                 )
@@ -182,12 +164,12 @@ class FilterMenuClickTest(unittest.TestCase):
         from mtop.ui import status_filter_menu as sfm
 
         menu_h, menu_w, menu_y, menu_x = self._menu_geometry(3)
-        win = _mock_win(menu_h, menu_w, menu_y, menu_x, [curses.KEY_MOUSE, 27])
+        win = make_mock_win(menu_h, menu_w, menu_y, menu_x, [curses.KEY_MOUSE, 27])
         click = (1, 1, curses.BUTTON1_CLICKED)  # far outside the window
         with mock.patch.object(sfm.curses, "newwin", return_value=win):
             with mock.patch.object(sfm, "mouse_event", return_value=click):
                 result = sfm.show_filter_menu(
-                    _stdscr(),
+                    make_stdscr(),
                     [("Statuses", ["Running", "Failed"])],
                     {(0, "Running")},
                 )
@@ -197,12 +179,12 @@ class FilterMenuClickTest(unittest.TestCase):
         from mtop.ui import status_filter_menu as sfm
 
         menu_h, menu_w, menu_y, menu_x = self._menu_geometry(3)
-        win = _mock_win(menu_h, menu_w, menu_y, menu_x, [curses.KEY_MOUSE, 27])
+        win = make_mock_win(menu_h, menu_w, menu_y, menu_x, [curses.KEY_MOUSE, 27])
         click = (menu_x + 2, menu_y + 6, curses.BUTTON1_CLICKED)
         with mock.patch.object(sfm.curses, "newwin", return_value=win):
             with mock.patch.object(sfm, "mouse_event", return_value=click):
                 result = sfm.show_filter_menu(
-                    _stdscr(),
+                    make_stdscr(),
                     [("Sort by", ["Created", "GPUs"])],
                     {(0, "Created")},
                     radio_sections={0},
@@ -219,14 +201,14 @@ class WorkspaceMenuClickTest(unittest.TestCase):
         menu_height = 3 + 6
         menu_width = 35
         menu_y, menu_x = (24 - menu_height) // 2, (80 - menu_width) // 2
-        win = _mock_win(
+        win = make_mock_win(
             menu_height, menu_width, menu_y, menu_x, [curses.KEY_MOUSE]
         )
         # Click the second item (local row rows_top + 1 = 5).
         click = (menu_x + 2, menu_y + 5, curses.BUTTON1_CLICKED)
         with mock.patch.object(wsm.curses, "newwin", return_value=win):
             with mock.patch.object(wsm, "mouse_event", return_value=click):
-                result = wsm.show_workspace_menu(_stdscr(), ["A", "B", "C"])
+                result = wsm.show_workspace_menu(make_stdscr(), ["A", "B", "C"])
         self.assertEqual(result, "B")
 
     def test_esc_still_aborts(self, *mocks):
@@ -235,9 +217,9 @@ class WorkspaceMenuClickTest(unittest.TestCase):
         menu_height = 3 + 6
         menu_width = 35
         menu_y, menu_x = (24 - menu_height) // 2, (80 - menu_width) // 2
-        win = _mock_win(menu_height, menu_width, menu_y, menu_x, [27])
+        win = make_mock_win(menu_height, menu_width, menu_y, menu_x, [27])
         with mock.patch.object(wsm.curses, "newwin", return_value=win):
-            result = wsm.show_workspace_menu(_stdscr(), ["A", "B", "C"])
+            result = wsm.show_workspace_menu(make_stdscr(), ["A", "B", "C"])
         self.assertIsNone(result)
 
 
@@ -246,7 +228,7 @@ class ConfirmationDialogClickTest(unittest.TestCase):
     def _dialog(self, keys):
         dialog_width, dialog_height = 60, 10
         dialog_y, dialog_x = (24 - 10) // 2, (80 - 60) // 2
-        win = _mock_win(dialog_height, dialog_width, dialog_y, dialog_x, keys)
+        win = make_mock_win(dialog_height, dialog_width, dialog_y, dialog_x, keys)
         return win, dialog_x, dialog_y
 
     def test_click_yes(self, _):
@@ -256,7 +238,7 @@ class ConfirmationDialogClickTest(unittest.TestCase):
         click = (dialog_x + 2, dialog_y + 7, curses.BUTTON1_CLICKED)  # Yes row
         with mock.patch.object(am.curses, "newwin", return_value=win):
             with mock.patch.object(am, "mouse_event", return_value=click):
-                self.assertTrue(am.show_confirmation_dialog(_stdscr(), "job-1"))
+                self.assertTrue(am.show_confirmation_dialog(make_stdscr(), "job-1"))
 
     def test_click_no(self, _):
         from mtop.ui import action_menu as am
@@ -265,7 +247,7 @@ class ConfirmationDialogClickTest(unittest.TestCase):
         click = (dialog_x + 2, dialog_y + 8, curses.BUTTON1_CLICKED)  # No row
         with mock.patch.object(am.curses, "newwin", return_value=win):
             with mock.patch.object(am, "mouse_event", return_value=click):
-                self.assertFalse(am.show_confirmation_dialog(_stdscr(), "job-1"))
+                self.assertFalse(am.show_confirmation_dialog(make_stdscr(), "job-1"))
 
 
 if __name__ == "__main__":
