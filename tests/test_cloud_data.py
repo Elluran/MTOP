@@ -344,10 +344,14 @@ class NodesWorkloadTest(unittest.TestCase):
         self.assertEqual(workload["node"], "node-1")
         self.assertEqual(workload["queue"], "owner")
         self.assertEqual(workload["gpu"], 4)
-        self.assertEqual(workload["user"], "user@example.com")
+        # Jobs don't display a user; only Jupyter workloads keep it.
+        self.assertIsNone(workload["user"])
         self.assertEqual(workload["status"], "Running")
         self.assertEqual(workload["description"], "training run")
         self.assertEqual(workload["instance_type"], "a100.8gpu")
+
+        notebook = _workload(item, "Jupyter", "fallback-queue")
+        self.assertEqual(notebook["user"], "user@example.com")
 
     def test_workload_uses_fallback_queue_and_defaults(self):
         workload = _workload({"uid": "u-1", "name": "nb-0"}, "Jupyter", "shared")
