@@ -25,12 +25,14 @@ class MonitoringRefreshTest(unittest.TestCase):
 
     def _series(self, job_name, value=50.0):
         # Timestamp must fall inside the job's computed utilization window
-        # ([now-1h, now] for a running job), so use the current time.
+        # ([now-1h, now] for a running job); derive it from the window itself
+        # so it can't race past the window end.
+        window = monitoring.job_gpu_util_window(_running_job(job_name))
         return [
             {
                 "metric": {"product_instance_name": job_name},
                 "values": [value],
-                "timestamps": [int(monitoring.time.time() * 1000)],
+                "timestamps": [window[1] - 1],
             }
         ]
 

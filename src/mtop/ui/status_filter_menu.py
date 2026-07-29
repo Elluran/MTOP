@@ -1,6 +1,7 @@
 import curses
 
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
+from mtop.ui.constants import KEY_ESC, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED
 
 
 def show_filter_menu(
@@ -9,7 +10,7 @@ def show_filter_menu(
     selected,
     radio_sections=None,
     on_change=None,
-    modal_title="Filter",
+    modal_title="Filter"
 ):
     """Show a modal checkbox menu grouped into labelled sections.
 
@@ -119,8 +120,8 @@ def show_filter_menu(
     while True:
         menu_win.erase()
         menu_win.box()
-        menu_win.addstr(1, 2, modal_title, curses.color_pair(3) | curses.A_BOLD)
-        menu_win.addstr(2, 2, hint[: menu_width - 4], curses.color_pair(6))
+        menu_win.addstr(1, 2, modal_title, curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
+        menu_win.addstr(2, 2, hint[: menu_width - 4], curses.color_pair(PAIR_INFO))
 
         visible_rows = max(1, menu_height - rows_top - 1)
         selected_row = item_rows[cursor] if item_rows else 0
@@ -131,13 +132,13 @@ def show_filter_menu(
                 break
             text = label_for(row).ljust(menu_width - 4)[: menu_width - 4]
             if row[0] == "header":
-                attr = curses.color_pair(3) | curses.A_BOLD
+                attr = curses.color_pair(PAIR_HEADER) | curses.A_BOLD
             elif row[0] == "placeholder":
-                attr = curses.color_pair(2) | curses.A_DIM
+                attr = curses.color_pair(PAIR_NORMAL) | curses.A_DIM
             elif row[0] == "item" and item_rows and item_rows[cursor] == i:
-                attr = curses.color_pair(1)
+                attr = curses.color_pair(PAIR_SELECTED)
             else:
-                attr = curses.color_pair(2)
+                attr = curses.color_pair(PAIR_NORMAL)
             menu_win.addstr(y, 2, text, attr)
 
         menu_win.refresh()
@@ -174,7 +175,7 @@ def show_filter_menu(
             else:
                 selected |= toggle_keys
             apply_change()
-        elif key == 27:  # ESC
+        elif key == KEY_ESC:
             menu_win.clear()
             del menu_win
             return selected

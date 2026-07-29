@@ -80,7 +80,7 @@ def pause_notebook(notebook_uuid: str) -> dict:
     response = requests.post(
         f"{BASE_URL}/notebooks/v2/notebook/{notebook_uuid}/pause",
         headers=_headers(),
-        timeout=30,
+        timeout=30
     )
     try:
         data = response.json()
@@ -101,7 +101,7 @@ def resume_notebook(
     notebook_uuid: str,
     namespace: str,
     region: str | None = None,
-    instance_type: str | None = None,
+    instance_type: str | None = None
 ) -> dict:
     body = {
         "region": region or cfg.region or "DGX2-MT",
@@ -111,7 +111,7 @@ def resume_notebook(
         f"{BASE_URL}/notebooks/v1/{namespace}/notebook/{notebook_uuid}/resume",
         headers=_headers(),
         json=body,
-        timeout=30,
+        timeout=30
     )
     try:
         data = response.json()
@@ -203,7 +203,7 @@ def _workspace_notebook_workload(item: dict) -> dict:
         try:
             created_at = datetime.fromtimestamp(
                 float(timestamp),
-                tz=timezone.utc,
+                tz=timezone.utc
             ).isoformat()
         except (TypeError, ValueError, OSError):
             pass
@@ -226,7 +226,7 @@ def _workspace_notebook_workload(item: dict) -> dict:
 def _fetch_queue_inventory(
     queue: dict,
     notebook_by_id: dict | None = None,
-    notebook_by_name: dict | None = None,
+    notebook_by_name: dict | None = None
 ) -> list[dict]:
     queue_id = queue.get("id")
     queue_name = queue.get("name") or "—"
@@ -266,12 +266,12 @@ def reset_cluster_cache() -> None:
 def get_cluster_snapshot(
     allocation_name: str | None = None,
     force: bool = False,
-    queue_names: set[str] | None = None,
+    queue_names: set[str] | None = None
 ) -> dict:
     scope = (cfg.workspace_id, cfg.allocation_id)
     inventory_scope = (
         scope,
-        tuple(sorted(queue_names)) if queue_names else ("*",),
+        tuple(sorted(queue_names)) if queue_names else ("*",)
     )
     now = time.time()
 
@@ -328,7 +328,7 @@ def get_cluster_snapshot(
                         _fetch_queue_inventory,
                         queue,
                         notebook_by_id,
-                        notebook_by_name,
+                        notebook_by_name
                     ): queue
                     for queue in queues
                 }
@@ -418,7 +418,7 @@ def get_cluster_snapshot(
                 "physical_used": 0,
                 "reclaimable": 0,
                 "workloads": [],
-            },
+            }
         )
         node["workloads"].append(workload)
         node["physical_used"] += workload["gpu"]
@@ -436,7 +436,7 @@ def get_cluster_snapshot(
 
     rows = sorted(
         nodes_by_name.values(),
-        key=lambda item: (item["physical_used"] == 0, item["queue"], item["node"]),
+        key=lambda item: (item["physical_used"] == 0, item["queue"], item["node"])
     )
     jupyter = sorted(
         (
@@ -444,7 +444,7 @@ def get_cluster_snapshot(
             for workload in inventory.get("workloads", [])
             if workload["kind"] == "Jupyter"
         ),
-        key=lambda item: (item["status"].lower() != "running", item["task"]),
+        key=lambda item: (item["status"].lower() != "running", item["task"])
     )
     return {
         "allocation": allocation_name or cfg.allocation_id,
@@ -460,7 +460,7 @@ def collect_free_nodes_report(
     queue_name: str,
     shared_queue_name: str | None = "shared",
     allocation_name: str | None = None,
-    with_pod_details: bool = True,
+    with_pod_details: bool = True
 ) -> dict:
     """Build the per-node occupancy report for ``queue_name``.
 
@@ -631,6 +631,6 @@ def get_queue_occupancy():
         "nodes": len(rows),
         "updated_at": min(
             snapshot["capacity_updated_at"],
-            snapshot["inventory_updated_at"],
+            snapshot["inventory_updated_at"]
         ),
     }

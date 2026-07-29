@@ -13,9 +13,11 @@ from mtop.ui.mouse import (
     is_left_click,
     mouse_event,
     wheel_direction,
-    window_coords,
+    window_coords
 )
 from mtop.ui.tabs import draw_hints, draw_tabs, hint_at, tab_at, tab_for_number
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.constants import KEY_CTRL_C, KEY_ENTER_CHARS, KEY_ESC, PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED
 
 # Footer hint actions mapped to the keypress that triggers them, so a click
 # can be dispatched through the normal key handling of the view.
@@ -62,16 +64,16 @@ def _read_query(stdscr, current, on_change=None):
                 height - 1,
                 0,
                 f"Search: {query}"[: max(0, width - 1)],
-                curses.color_pair(6),
+                curses.color_pair(PAIR_INFO)
             )
             stdscr.refresh()
         except curses.error:
             pass
         key = stdscr.getch()
-        if key in (10, 13, curses.KEY_ENTER):
+        if key in (*KEY_ENTER_CHARS, curses.KEY_ENTER):
             current = query
             break
-        if key == 27:
+        if key == KEY_ESC:
             if on_change:
                 on_change(original)
             break
@@ -138,7 +140,7 @@ def _filter_jupyter(rows, query, running_only, queue):
                 "node",
                 "queue",
                 "user",
-                "instance_type",
+                "instance_type"
             )
         ).lower()
         if query and query not in haystack:
@@ -152,7 +154,7 @@ def _draw_nodes(stdscr, rows, selected, start_row, width, height):
         f"{'Node':<22} {'Queue':<18} {'Used':>7} {'Free':>7} "
         f"{'Eff':>7} {'Workloads':>9}"
     )
-    stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(3))
+    stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER))
     visible = max(1, height - start_row - 2)
     offset = max(0, selected - visible + 1)
     for index, row in enumerate(rows[offset : offset + visible], start=offset):
@@ -166,16 +168,8 @@ def _draw_nodes(stdscr, rows, selected, start_row, width, height):
             f"{used:>7} {row['physical_free']:>7} "
             f"{row['effective_free']:>7} {workload_count:>9}"
         )
-        attr = curses.color_pair(1) if index == selected else curses.color_pair(2)
-        try:
-            stdscr.addstr(
-                start_row + 1 + index - offset,
-                0,
-                text.ljust(max(0, width - 1))[: max(0, width - 1)],
-                attr,
-            )
-        except curses.error:
-            pass
+        attr = curses.color_pair(PAIR_SELECTED) if index == selected else curses.color_pair(PAIR_NORMAL)
+        safe_addstr(stdscr, start_row + 1 + index - offset, 0, text.ljust(max(0, width - 1))[: max(0, width - 1)], attr)
 
 
 def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
@@ -185,7 +179,7 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
         f"{'Name':<{name_w}} {'Description':<{desc_w}} {'Status':<10} "
         f"{'Node':<16} {'GPU':>3} {'Queue':<14} {'Owner':<16} {'Age':>4}"
     )
-    stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(3))
+    stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER))
     visible = max(1, height - start_row - 2)
     offset = max(0, selected - visible + 1)
     for index, row in enumerate(rows[offset : offset + visible], start=offset):
@@ -205,7 +199,7 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
                 y,
                 0,
                 text.ljust(max(0, width - 1))[: max(0, width - 1)],
-                curses.color_pair(2),
+                curses.color_pair(PAIR_NORMAL)
             )
             if not row.get("description"):
                 description_x = name_w + 1
@@ -213,7 +207,7 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
                     y,
                     description_x,
                     description[: max(0, min(desc_w, width - description_x - 1))],
-                    curses.color_pair(5) | curses.A_BOLD,
+                    curses.color_pair(PAIR_ERROR) | curses.A_BOLD
                 )
         except curses.error:
             pass
@@ -264,15 +258,15 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
 
     current_line = 1
     menu_win.addstr(
-        current_line, 2, "Jupyter details", curses.color_pair(3) | curses.A_BOLD
+        current_line, 2, "Jupyter details", curses.color_pair(PAIR_HEADER) | curses.A_BOLD
     )
     current_line += 1
     for line in wrap_text(row.get("task") or "—", content_width)[:2]:
-        menu_win.addstr(current_line, 2, line, curses.color_pair(2) | curses.A_BOLD)
+        menu_win.addstr(current_line, 2, line, curses.color_pair(PAIR_NORMAL) | curses.A_BOLD)
         current_line += 1
     for line in details:
         for wrapped in wrap_text(line, content_width)[:2]:
-            menu_win.addstr(current_line, 2, wrapped, curses.color_pair(2))
+            menu_win.addstr(current_line, 2, wrapped, curses.color_pair(PAIR_NORMAL))
             current_line += 1
     current_line += 1
     selected_option_idx = 0
@@ -292,15 +286,15 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
     while True:
         for i, option in enumerate(options):
             color = (
-                curses.color_pair(1)
+                curses.color_pair(PAIR_SELECTED)
                 if i == selected_option_idx
-                else curses.color_pair(2)
+                else curses.color_pair(PAIR_NORMAL)
             )
             menu_win.addstr(
                 current_line + i,
                 2,
                 f"{i + 1}. {option}".ljust(content_width)[:content_width],
-                color | curses.A_BOLD,
+                color | curses.A_BOLD
             )
         menu_win.refresh()
         key = menu_win.getch()
@@ -324,9 +318,9 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
                     if 0 < wx < menu_width - 1 and 0 <= option_idx < len(options):
                         selected_option_idx = option_idx
                         activated = option_idx
-        elif key in (10, 13, curses.KEY_ENTER):
+        elif key in (*KEY_ENTER_CHARS, curses.KEY_ENTER):
             activated = selected_option_idx
-        elif key == 27:
+        elif key == KEY_ESC:
             break
         elif key in [ord(str(i)) for i in range(1, len(options) + 1)]:
             selected_option_idx = int(chr(key)) - 1
@@ -346,7 +340,7 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
                     stdscr,
                     row.get("task") or notebook_id,
                     title="Confirm Pause",
-                    prompt="Pause notebook:",
+                    prompt="Pause notebook:"
                 ):
                     notify_result("Pause", nodes.pause_notebook(notebook_id))
                 return
@@ -356,7 +350,7 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
                 if not namespace:
                     show_notification(
                         stdscr,
-                        "Namespace missing; set workspace_ns in config.toml",
+                        "Namespace missing; set workspace_ns in config.toml"
                     )
                     return
                 if not instance_type or instance_type == "—":
@@ -365,7 +359,7 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
                     stdscr,
                     row.get("task") or notebook_id,
                     title="Confirm Resume",
-                    prompt="Resume notebook:",
+                    prompt="Resume notebook:"
                 ):
                     notify_result(
                         "Resume",
@@ -373,8 +367,8 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
                             notebook_id,
                             namespace,
                             region=cfg.region,
-                            instance_type=instance_type,
-                        ),
+                            instance_type=instance_type
+                        )
                     )
                 return
 
@@ -390,31 +384,13 @@ def _show_details(stdscr, title, lines):
         height, width = stdscr.getmaxyx()
         visible = max(1, height - 3)
         scroll = min(scroll, max(0, len(lines) - visible))
-        try:
-            stdscr.addstr(
-                0,
-                0,
-                title[: max(0, width - 1)],
-                curses.color_pair(3) | curses.A_BOLD,
-            )
-            for index, line in enumerate(lines[scroll : scroll + visible]):
-                stdscr.addstr(
-                    1 + index,
-                    1,
-                    line[: max(0, width - 2)],
-                    curses.color_pair(2),
-                )
-            stdscr.addstr(
-                height - 1,
-                1,
-                "↑↓ scroll · Esc close"[: max(0, width - 2)],
-                curses.color_pair(6),
-            )
-        except curses.error:
-            pass
+        safe_addstr(stdscr, 0, 0, title[: max(0, width - 1)], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
+        for index, line in enumerate(lines[scroll : scroll + visible]):
+            safe_addstr(stdscr, 1 + index, 1, line[: max(0, width - 2)], curses.color_pair(PAIR_NORMAL))
+        safe_addstr(stdscr, height - 1, 1, "↑↓ scroll · Esc close"[: max(0, width - 2)], curses.color_pair(PAIR_INFO))
         stdscr.refresh()
         key = stdscr.getch()
-        if key == 27:
+        if key == KEY_ESC:
             break
         if key == curses.KEY_UP:
             scroll = max(0, scroll - 1)
@@ -463,17 +439,17 @@ def _sort_rows(rows, mode, sort_gpu_desc):
             rows,
             key=lambda row: (
                 int(row.get("physical_used") or 0),
-                row.get("node") or "",
+                row.get("node") or ""
             ),
-            reverse=sort_gpu_desc,
+            reverse=sort_gpu_desc
         )
     return sorted(
         rows,
         key=lambda row: (
             int(row.get("gpu") or 0),
-            row.get("task") or "",
+            row.get("task") or ""
         ),
-        reverse=sort_gpu_desc,
+        reverse=sort_gpu_desc
     )
 
 
@@ -482,7 +458,7 @@ def show_resource_screen(
     initial_mode,
     allocation_name=None,
     allowed_queues=None,
-    job_labels=None,
+    job_labels=None
 ):
     mode = initial_mode
     allowed_queues = (
@@ -521,7 +497,7 @@ def show_resource_screen(
                 data = nodes.get_cluster_snapshot(
                     allocation_name,
                     force=force,
-                    queue_names=queue_names,
+                    queue_names=queue_names
                 )
             except Exception as exc:
                 data = {
@@ -539,8 +515,7 @@ def show_resource_screen(
         threading.Thread(target=worker, daemon=True).start()
 
     stdscr.keypad(True)
-    stdscr.nodelay(False)
-    stdscr.timeout(200)
+    restore_poll_mode(stdscr)
     load()
 
     def draw_rows(rows, queue, pending):
@@ -549,15 +524,7 @@ def show_resource_screen(
 
         if snapshot is None:
             message = "Loading cluster data..." if pending else "No cluster data"
-            try:
-                stdscr.addstr(
-                    0,
-                    1,
-                    message[: max(0, width - 2)],
-                    curses.color_pair(6),
-                )
-            except curses.error:
-                pass
+            safe_addstr(stdscr, 0, 1, message[: max(0, width - 2)], curses.color_pair(PAIR_INFO))
         else:
             if mode == "nodes":
                 filter_text = (
@@ -575,15 +542,7 @@ def show_resource_screen(
                 filter_text += f" search:{query[mode]}"
             if snapshot.get("error"):
                 filter_text += " · stale/error"
-            try:
-                stdscr.addstr(
-                    0,
-                    0,
-                    filter_text[: max(0, width - 1)],
-                    curses.color_pair(6),
-                )
-            except curses.error:
-                pass
+            safe_addstr(stdscr, 0, 0, filter_text[: max(0, width - 1)], curses.color_pair(PAIR_INFO))
 
         selected[mode] = min(selected[mode], max(0, len(rows) - 1))
         # (text, action) hint segments; actions are hit-tested on mouse
@@ -613,7 +572,7 @@ def show_resource_screen(
                     row,
                     hint_x,
                     segments,
-                    max(0, width - 1 - hint_x),
+                    max(0, width - 1 - hint_x)
                 )
         except curses.error:
             pass
@@ -664,7 +623,7 @@ def show_resource_screen(
                         dict(
                             row,
                             workloads=workloads,
-                            external_gpu=external_gpu,
+                            external_gpu=external_gpu
                         )
                     )
                 all_rows = prepared_rows
@@ -679,22 +638,22 @@ def show_resource_screen(
                     query[mode],
                     occupancy,
                     kind,
-                    queue,
+                    queue
                 )
             else:
                 rows = _filter_jupyter(
                     all_rows,
                     query[mode],
                     running_only,
-                    queue,
+                    queue
                 )
             rows = _sort_rows(rows, mode, sort_gpu_desc)
         draw_rows(rows, queue, pending)
 
         key = stdscr.getch()
-        if key == 3:
+        if key == KEY_CTRL_C:
             return "quit"
-        if key == 27:
+        if key == KEY_ESC:
             return "jobs"
         dest = tab_for_number(key)
         if dest in ("jupyter", "nodes"):
@@ -725,17 +684,16 @@ def show_resource_screen(
                         action = hint_at(footer_spans, click_x)
                         if action is not None:
                             curses.ungetch(HINT_KEYS[action])
-        elif key in (10, 13, curses.KEY_ENTER) and rows:
+        elif key in (*KEY_ENTER_CHARS, curses.KEY_ENTER) and rows:
             if mode == "nodes":
                 _show_node_details(stdscr, rows[selected[mode]])
             else:
                 _show_jupyter_menu(
                     stdscr,
                     rows[selected[mode]],
-                    on_action=lambda: load(force=True),
+                    on_action=lambda: load(force=True)
                 )
-                stdscr.nodelay(False)
-                stdscr.timeout(200)
+                restore_poll_mode(stdscr)
         elif key == ord("<"):
             sort_gpu_desc = False
             selected[mode] = 0
@@ -751,14 +709,14 @@ def show_resource_screen(
                         value,
                         occupancy,
                         kind,
-                        queue,
+                        queue
                     )
                 else:
                     live_rows = _filter_jupyter(
                         all_rows,
                         value,
                         running_only,
-                        queue,
+                        queue
                     )
                 live_rows = _sort_rows(live_rows, mode, sort_gpu_desc)
                 selected[mode] = 0
@@ -767,7 +725,7 @@ def show_resource_screen(
             query[mode] = _read_query(
                 stdscr,
                 query[mode],
-                on_change=apply_live_query,
+                on_change=apply_live_query
             )
             selected[mode] = 0
         elif key in (ord("r"), ord("R")):
@@ -788,7 +746,7 @@ def show_resource_screen(
                             for section, value in selection
                             if section == 0
                         ),
-                        occupancy,
+                        occupancy
                     )
                     kind = next(
                         (
@@ -796,7 +754,7 @@ def show_resource_screen(
                             for section, value in selection
                             if section == 1
                         ),
-                        kind,
+                        kind
                     )
                     queue_name = next(
                         (
@@ -804,7 +762,7 @@ def show_resource_screen(
                             for section, value in selection
                             if section == 2
                         ),
-                        queues[queue_index[mode]],
+                        queues[queue_index[mode]]
                     )
                     queue_index[mode] = queues.index(queue_name)
                     selected[mode] = 0
@@ -813,7 +771,7 @@ def show_resource_screen(
                         query[mode],
                         occupancy,
                         kind,
-                        queue_name,
+                        queue_name
                     )
                     live_rows = _sort_rows(live_rows, mode, sort_gpu_desc)
                     draw_rows(live_rows, queue_name, pending)
@@ -831,7 +789,7 @@ def show_resource_screen(
                         (2, queues[queue_index[mode]]),
                     },
                     radio_sections={0, 1, 2},
-                    on_change=apply_nodes_filter,
+                    on_change=apply_nodes_filter
                 )
                 apply_nodes_filter(result)
             else:
@@ -845,7 +803,7 @@ def show_resource_screen(
                             for section, value in selection
                             if section == 0
                         ),
-                        "running" if running_only else "all",
+                        "running" if running_only else "all"
                     )
                     running_only = status == "running"
                     queue_name = next(
@@ -854,7 +812,7 @@ def show_resource_screen(
                             for section, value in selection
                             if section == 1
                         ),
-                        queues[queue_index[mode]],
+                        queues[queue_index[mode]]
                     )
                     queue_index[mode] = queues.index(queue_name)
                     selected[mode] = 0
@@ -862,7 +820,7 @@ def show_resource_screen(
                         all_rows,
                         query[mode],
                         running_only,
-                        queue_name,
+                        queue_name
                     )
                     live_rows = _sort_rows(live_rows, mode, sort_gpu_desc)
                     draw_rows(live_rows, queue_name, pending)
@@ -878,11 +836,10 @@ def show_resource_screen(
                         (1, queues[queue_index[mode]]),
                     },
                     radio_sections={0, 1},
-                    on_change=apply_jupyter_filter,
+                    on_change=apply_jupyter_filter
                 )
                 apply_jupyter_filter(result)
-            stdscr.nodelay(False)
-            stdscr.timeout(200)
+            restore_poll_mode(stdscr)
             selected[mode] = 0
         elif key in (ord("t"), ord("T")) and mode == "nodes":
             kinds = ["ALL", "Job", "Jupyter"]

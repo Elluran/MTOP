@@ -6,6 +6,8 @@ from mtop.get_nfs_logs import get_logs
 from mtop.text_utils import wrap_text
 from mtop.ui.mouse import disable_mouse, enable_mouse
 from mtop.config import config as cfg
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.constants import KEY_ESC, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL
 
 
 def normalize_logs(value):
@@ -121,7 +123,7 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
                     job_name,
                     cfg.workspace_api_key,
                     cfg.workspace_id,
-                    cfg.region,
+                    cfg.region
                 )
             )
         except RuntimeError as exc:
@@ -144,49 +146,25 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
             top = pager.clamp(top, visible_lines)
             rows = pager.rows_from(top, visible_lines)
             header = "Job Logs · ↑↓ PgUp/PgDn Home/End · ←→ file · Esc close"
-            try:
-                stdscr.addstr(
-                    0,
-                    0,
-                    header[: max(0, width - 1)],
-                    curses.color_pair(3) | curses.A_BOLD,
-                )
-                if height > 1:
-                    stdscr.addstr(1, 0, "─" * max(0, width - 1), curses.color_pair(3))
-            except curses.error:
-                pass
+            safe_addstr(stdscr, 0, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
+            if height > 1:
+                safe_addstr(stdscr, 1, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
 
             for i, (_, line) in enumerate(rows):
                 if 2 + i < height - 1:
-                    try:
-                        stdscr.addstr(
-                            2 + i,
-                            1,
-                            line[: max(0, width - 2)],
-                            curses.color_pair(2),
-                        )
-                    except curses.error:
-                        pass
+                    safe_addstr(stdscr, 2 + i, 1, line[: max(0, width - 2)], curses.color_pair(PAIR_NORMAL))
 
             first_line = rows[0][0] if rows else top[0]
             last_line = rows[-1][0] if rows else top[0]
             footer = f"{first_line + 1}-{last_line + 1}/{len(pager.lines)} lines"
             if search_nfs:
                 footer += f" · {logs_path}"
-            try:
-                stdscr.addstr(
-                    height - 1,
-                    1,
-                    footer[: max(0, width - 2)],
-                    curses.color_pair(6),
-                )
-            except curses.error:
-                pass
+            safe_addstr(stdscr, height - 1, 1, footer[: max(0, width - 2)], curses.color_pair(PAIR_INFO))
             stdscr.refresh()
 
             key = stdscr.getch()
 
-            if key == 27:
+            if key == KEY_ESC:
                 break
             elif key == curses.KEY_UP:
                 top = pager.rewind(top, 1)
@@ -213,5 +191,4 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
     finally:
         enable_mouse()
         stdscr.erase()
-        stdscr.nodelay(False)
-        stdscr.timeout(200)
+        restore_poll_mode(stdscr)

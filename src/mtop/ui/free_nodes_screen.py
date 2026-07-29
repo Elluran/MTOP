@@ -17,6 +17,8 @@ import requests
 from mtop.cloud import nodes
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction
 from mtop.ui.tabs import draw_tabs, tab_at, tab_for_number
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.constants import KEY_CTRL_C, KEY_ESC, PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL
 
 
 def _kind(pod: dict) -> str:
@@ -48,13 +50,13 @@ def _build_report_lines(data: dict, job_labels=None) -> list[tuple[str, int]]:
         displayed_pods.extend(p for p in row["shared_pods"] if not p.get("foreign"))
     user_w = max(
         (len(_pod_user(p)) for p in displayed_pods if p.get("is_notebook")),
-        default=0,
+        default=0
     )
 
-    head = curses.color_pair(3)
-    info = curses.color_pair(6)
-    normal = curses.color_pair(2)
-    dim = curses.color_pair(2) | curses.A_DIM
+    head = curses.color_pair(PAIR_HEADER)
+    info = curses.color_pair(PAIR_INFO)
+    normal = curses.color_pair(PAIR_NORMAL)
+    dim = curses.color_pair(PAIR_NORMAL) | curses.A_DIM
 
     lines: list[tuple[str, int]] = []
     lines.append((f"Allocation: {data['allocation']}", head))
@@ -63,14 +65,14 @@ def _build_report_lines(data: dict, job_labels=None) -> list[tuple[str, int]]:
         (
             f"Nodes in queue: {data['node_count']}  "
             f"({data['node_count'] * gpn} GPU total)",
-            head,
+            head
         )
     )
     lines.append(("", normal))
     lines.append(
         (
             f"► GPUs available total (with shared eviction): {free_gpu_total} GPU",
-            info,
+            info
         )
     )
     lines.append((f"► Currently in use by queue {data['queue']}: {own_busy_gpu} GPU", info))
@@ -79,7 +81,7 @@ def _build_report_lines(data: dict, job_labels=None) -> list[tuple[str, int]]:
     lines.append(
         (
             f"[0/{gpn}] {gpn} GPU free — {len(full_free)} node(s):",
-            head,
+            head
         )
     )
     for row in full_free:
@@ -94,7 +96,7 @@ def _build_report_lines(data: dict, job_labels=None) -> list[tuple[str, int]]:
         lines.append(
             (
                 f"[{used}/{gpn}] {free} GPU free — {len(group)} node(s):",
-                head,
+                head
             )
         )
         for row in group:
@@ -135,12 +137,12 @@ def _fmt_pod(pod: dict, user_w: int = 0, desc: str = "") -> str:
 
 def _fetch_report_lines(queue_name, shared_queue_name, allocation_name, job_labels=None):
     """Fetch node data once and return (lines, ok)."""
-    err = curses.color_pair(5)
+    err = curses.color_pair(PAIR_ERROR)
     try:
         data = nodes.collect_free_nodes_report(
             queue_name,
             shared_queue_name=shared_queue_name,
-            allocation_name=allocation_name,
+            allocation_name=allocation_name
         )
     except requests.HTTPError as exc:
         code = exc.response.status_code if exc.response is not None else None
@@ -148,19 +150,19 @@ def _fetch_report_lines(queue_name, shared_queue_name, allocation_name, job_labe
             return (
                 [
                     ("Rate limit hit on /allocations/{id}/nodes.", err),
-                    ("", curses.color_pair(2)),
+                    ("", curses.color_pair(PAIR_NORMAL)),
                     (
                         "This endpoint has a workspace-wide daily quota "
                         "(10000/day).",
-                        curses.color_pair(2),
+                        curses.color_pair(PAIR_NORMAL)
                     ),
                     (
                         "Try again later, or reduce other pollers hitting "
                         "/nodes.",
-                        curses.color_pair(2),
+                        curses.color_pair(PAIR_NORMAL)
                     ),
                 ],
-                False,
+                False
             )
         return ([(f"Failed to load node report: HTTP {code}", err)], False)
     except requests.exceptions.RequestException as exc:
@@ -174,7 +176,7 @@ def show_free_nodes_screen(
     queue_name: str | None,
     shared_queue_name: str = "shared",
     allocation_name: str | None = None,
-    job_labels=None,
+    job_labels=None
 ):
     """Show the scrollable free-nodes report for ``queue_name``.
 
@@ -190,7 +192,7 @@ def show_free_nodes_screen(
         report_lines = [
             (
                 "No queue configured. Set 'queue_name' in config.toml.",
-                curses.color_pair(5),
+                curses.color_pair(PAIR_ERROR)
             )
         ]
     else:
@@ -200,7 +202,7 @@ def show_free_nodes_screen(
                     queue_name, shared_queue_name, allocation_name, job_labels
                 )
             except Exception as exc:
-                err = curses.color_pair(5)
+                err = curses.color_pair(PAIR_ERROR)
                 lines = [(f"Failed to load node report: {exc}", err)]
             with refresh_lock:
                 result_holder["lines"] = lines
@@ -208,8 +210,7 @@ def show_free_nodes_screen(
         threading.Thread(target=worker, daemon=True).start()
 
     stdscr.keypad(True)
-    stdscr.nodelay(False)
-    stdscr.timeout(200)
+    restore_poll_mode(stdscr)
     scroll_pos = 0
 
     while True:
@@ -223,12 +224,7 @@ def show_free_nodes_screen(
 
         if report_lines is None:
             loading = f"Loading node report for queue '{queue_name}'..."
-            try:
-                stdscr.addstr(
-                    0, 0, loading[: width - 1], curses.color_pair(3) | curses.A_BOLD
-                )
-            except curses.error:
-                pass
+            safe_addstr(stdscr, 0, 0, loading[: width - 1], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
             row = height - 1
             draw_tabs(stdscr, row, active="queue")
         else:
@@ -237,11 +233,8 @@ def show_free_nodes_screen(
             scroll_pos = min(scroll_pos, max_scroll)
 
             header = "Free Nodes Report - ↑↓ scroll, PgUp/PgDn page, Home/End top/bottom"
-            try:
-                stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(3) | curses.A_BOLD)
-                stdscr.addstr(1, 0, "─" * (width - 1), curses.color_pair(3))
-            except curses.error:
-                pass
+            safe_addstr(stdscr, 0, 0, header[: width - 1], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
+            safe_addstr(stdscr, 1, 0, "─" * (width - 1), curses.color_pair(PAIR_HEADER))
 
             for i in range(visible_lines):
                 line_idx = scroll_pos + i
@@ -249,10 +242,7 @@ def show_free_nodes_screen(
                     break
                 text, attr = report_lines[line_idx]
                 if 2 + i < height - 1:
-                    try:
-                        stdscr.addstr(2 + i, 1, text[: width - 2], attr)
-                    except curses.error:
-                        pass
+                    safe_addstr(stdscr, 2 + i, 1, text[: width - 2], attr)
 
             # Tabs panel in the bottom-left corner, matching the other views.
             row = height - 1
@@ -264,15 +254,7 @@ def show_free_nodes_screen(
             )
             footer_x = tabs_end + 2
             if footer_x < width - 1:
-                try:
-                    stdscr.addstr(
-                        row,
-                        footer_x,
-                        footer[: max(0, width - 1 - footer_x)],
-                        curses.color_pair(6),
-                    )
-                except curses.error:
-                    pass
+                safe_addstr(stdscr, row, footer_x, footer[: max(0, width - 1 - footer_x)], curses.color_pair(PAIR_INFO))
 
         stdscr.refresh()
         key = stdscr.getch()
@@ -280,10 +262,10 @@ def show_free_nodes_screen(
         if key == -1:
             continue
 
-        if key == 3:  # Ctrl+C
+        if key == KEY_CTRL_C:
             destination = "quit"
             break
-        if key == 27:
+        if key == KEY_ESC:
             destination = "jobs"
             break
         dest = tab_for_number(key)

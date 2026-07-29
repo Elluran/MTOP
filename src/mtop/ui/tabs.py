@@ -18,6 +18,8 @@ hints (e.g. "Tab filters", "/ search") drawn next to the tabs.
 import curses
 
 from mtop.config import config as cfg
+from mtop.ui.draw_utils import safe_addstr
+from mtop.ui.constants import PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED
 
 # (key, label) in display order; keys double as the destination strings
 # returned by the tab views. Numbers are assigned dynamically (see
@@ -120,14 +122,11 @@ def draw_tabs(stdscr, row, active="jobs"):
     x = 1
     for key, text, start, end in tab_spans(width):
         attr = (
-            curses.color_pair(1) | curses.A_BOLD
+            curses.color_pair(PAIR_SELECTED) | curses.A_BOLD
             if key == active
-            else curses.color_pair(2) | curses.A_DIM
+            else curses.color_pair(PAIR_NORMAL) | curses.A_DIM
         )
-        try:
-            stdscr.addstr(row, start, text, attr)
-        except curses.error:
-            pass
+        safe_addstr(stdscr, row, start, text, attr)
         x = end
     return x
 
@@ -147,26 +146,20 @@ def draw_hints(stdscr, row, x, segments, max_width, attr=None):
     ``max_width`` is exhausted.
     """
     if attr is None:
-        attr = curses.color_pair(6)
+        attr = curses.color_pair(PAIR_INFO)
     spans = []
     remaining = max(0, max_width)
     for index, (text, action) in enumerate(segments):
         if index:
             if remaining < len(HINT_SEP):
                 break
-            try:
-                stdscr.addstr(row, x, HINT_SEP, attr)
-            except curses.error:
-                pass
+            safe_addstr(stdscr, row, x, HINT_SEP, attr)
             x += len(HINT_SEP)
             remaining -= len(HINT_SEP)
         text = text[:remaining]
         if not text:
             break
-        try:
-            stdscr.addstr(row, x, text, attr)
-        except curses.error:
-            pass
+        safe_addstr(stdscr, row, x, text, attr)
         if action is not None:
             spans.append((action, x, x + len(text)))
         x += len(text)

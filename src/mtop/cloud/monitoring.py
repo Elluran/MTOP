@@ -79,7 +79,7 @@ def reset_monitoring_cache() -> None:
 
 def _build_match_filter(
     metric: str = GPU_UTIL_METRIC,
-    extra_labels: dict[str, str] | None = None,
+    extra_labels: dict[str, str] | None = None
 ) -> str:
     labels = [
         'product_type="mlspace"',
@@ -138,7 +138,7 @@ def job_gpu_util_window(job: dict) -> tuple[int, int] | None:
 
 
 def _group_job_windows(
-    job_windows: dict[str, tuple[int, int]],
+    job_windows: dict[str, tuple[int, int]]
 ) -> list[dict[str, tuple[int, int]]]:
     """Pack jobs into fetch groups that each fit within MAX_EXPORT_RANGE_MS."""
     if not job_windows:
@@ -231,7 +231,7 @@ def fetch_export_metrics_series(
             logging.warning(
                 "monitoring: export_metrics failed with status %s: %s",
                 response.status_code,
-                response.text[:200],
+                response.text[:200]
             )
             return None
         return _parse_export_metrics_response(response.text)
@@ -241,7 +241,7 @@ def fetch_export_metrics_series(
 
 
 def _fetch_util_for_window_group(
-    job_windows: dict[str, tuple[int, int]],
+    job_windows: dict[str, tuple[int, int]]
 ) -> dict[str, float] | None:
     """Average utilization for a window group; None when the fetch fails."""
     start_ms = min(window[0] for window in job_windows.values())
@@ -338,7 +338,7 @@ def _fetch_historical_util(jobs: list, generation: int) -> None:
             _merge_util_updates(
                 group_util,
                 historical=True,
-                generation=generation,
+                generation=generation
             )
 
     missing = {
@@ -360,7 +360,7 @@ def _fetch_historical_util(jobs: list, generation: int) -> None:
                     logging.warning(
                         "monitoring: fallback fetch failed for %s: %s",
                         job_name,
-                        exc,
+                        exc
                     )
                     util = None
                 if util is not None:
@@ -368,7 +368,7 @@ def _fetch_historical_util(jobs: list, generation: int) -> None:
                     _merge_util_updates(
                         {job_name: util},
                         historical=True,
-                        generation=generation,
+                        generation=generation
                     )
 
     with _lock:
@@ -379,7 +379,7 @@ def _fetch_historical_util(jobs: list, generation: int) -> None:
 def _merge_util_updates(
     updates: dict[str, float],
     historical: bool = False,
-    generation: int | None = None,
+    generation: int | None = None
 ) -> None:
     with _lock:
         if generation is not None and generation != _generation:
@@ -434,7 +434,7 @@ def _refresh_gpu_utilization(jobs: list, generation: int) -> None:
             _merge_util_updates(
                 running_util,
                 historical=False,
-                generation=generation,
+                generation=generation
             )
 
         _fetch_historical_util(historical_jobs, generation)
@@ -482,13 +482,13 @@ def _schedule_refresh(jobs: list) -> None:
         threading.Thread(
             target=_refresh_gpu_utilization,
             args=(jobs, generation),
-            daemon=True,
+            daemon=True
         ).start()
     if start_pod:
         threading.Thread(
             target=_refresh_pods,
             args=(generation,),
-            daemon=True,
+            daemon=True
         ).start()
 
 

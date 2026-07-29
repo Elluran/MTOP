@@ -1,6 +1,7 @@
 import curses
 
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
+from mtop.ui.constants import PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED
 
 
 def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
@@ -44,8 +45,8 @@ def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
     while True:
         menu_win.erase()
         menu_win.box()
-        menu_win.addstr(1, 2, title[: menu_width - 4], curses.color_pair(3) | curses.A_BOLD)
-        menu_win.addstr(2, 2, hint[: menu_width - 4], curses.color_pair(6))
+        menu_win.addstr(1, 2, title[: menu_width - 4], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
+        menu_win.addstr(2, 2, hint[: menu_width - 4], curses.color_pair(PAIR_INFO))
 
         visible_rows = max(1, menu_height - rows_top - 1)
         top = max(0, min(cursor - visible_rows // 2, len(workspaces) - visible_rows))
@@ -58,7 +59,7 @@ def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
                 break
             mark = "(*)" if i == cursor else "( )"
             text = "  {} {}".format(mark, name).ljust(menu_width - 4)[: menu_width - 4]
-            attr = curses.color_pair(1) if i == cursor else curses.color_pair(2)
+            attr = curses.color_pair(PAIR_SELECTED) if i == cursor else curses.color_pair(PAIR_NORMAL)
             menu_win.addstr(y, 2, text, attr)
 
         menu_win.refresh()

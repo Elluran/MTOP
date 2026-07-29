@@ -7,6 +7,7 @@ from mtop.ssh import ssh_command
 from mtop.ui.logs_screen import show_logs_screen
 from mtop.ui.notifications import show_notification
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
+from mtop.ui.constants import KEY_ESC, PAIR_ERROR, PAIR_HEADER, PAIR_NORMAL, PAIR_SELECTED
 
 
 def show_confirmation_dialog(
@@ -35,13 +36,13 @@ def show_confirmation_dialog(
         1,
         2,
         title[: dialog_width - 4],
-        curses.color_pair(5) | curses.A_BOLD,
+        curses.color_pair(PAIR_ERROR) | curses.A_BOLD,
     )
 
     wrapped_name = wrap_text(job_name, dialog_width - 4)
-    dialog_win.addstr(3, 2, prompt[: dialog_width - 4], curses.color_pair(2))
+    dialog_win.addstr(3, 2, prompt[: dialog_width - 4], curses.color_pair(PAIR_NORMAL))
     for i, line in enumerate(wrapped_name[:2]):
-        dialog_win.addstr(4 + i, 2, line, curses.color_pair(2))
+        dialog_win.addstr(4 + i, 2, line, curses.color_pair(PAIR_NORMAL))
 
     # Options
     options = ["Yes", "No"]
@@ -55,7 +56,7 @@ def show_confirmation_dialog(
         # Draw options
         for i, option in enumerate(options):
             color = (
-                curses.color_pair(1) if i == selected_option else curses.color_pair(2)
+                curses.color_pair(PAIR_SELECTED) if i == selected_option else curses.color_pair(PAIR_NORMAL)
             )
             prefix = ">" if i == selected_option else " "
             dialog_win.addstr(7 + i, 2, f"{prefix} {option} ({option[0]})", color)
@@ -195,15 +196,15 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
         win.keypad(True)
         win.timeout(200)  # Refresh nodes line while the background fetch runs
         win.box()
-        win.addstr(1, 2, "Job details", curses.color_pair(3) | curses.A_BOLD)
+        win.addstr(1, 2, "Job details", curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
         line = 2
         for text in name_lines:
-            win.addstr(line, 2, text, curses.color_pair(2) | curses.A_BOLD)
+            win.addstr(line, 2, text, curses.color_pair(PAIR_NORMAL) | curses.A_BOLD)
             line += 1
         if show_kitten:
             kitten_row = menu_height - 1 - len(kitten)
             for idx, art in enumerate(kitten):
-                win.addstr(kitten_row + idx, kitten_col, art, curses.color_pair(2))
+                win.addstr(kitten_row + idx, kitten_col, art, curses.color_pair(PAIR_NORMAL))
         return win, menu_height
 
     while True:
@@ -226,9 +227,9 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
         # Draw options
         for i in range(len(options)):
             color = (
-                curses.color_pair(1)
+                curses.color_pair(PAIR_SELECTED)
                 if i == selected_option_idx
-                else curses.color_pair(2)
+                else curses.color_pair(PAIR_NORMAL)
             )
             color = color | curses.A_BOLD
             menu_win.addstr(options_row + i, 2, f"{i + 1}. {options[i]}", color)
@@ -239,7 +240,7 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
             menu_win.addstr(
                 details_start + row, 2,
                 text[:content_width].ljust(content_width),
-                curses.color_pair(2),
+                curses.color_pair(PAIR_NORMAL),
             )
         menu_win.refresh()
 
@@ -269,7 +270,7 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
                         activated = option_idx
         elif key == ord("\n") or key == curses.KEY_ENTER:
             activated = selected_option_idx
-        elif key == 27:  # ESC
+        elif key == KEY_ESC:
             break
         elif key in [ord(str(i)) for i in range(1, 7)]:
             selected_option_idx = int(chr(key)) - 1

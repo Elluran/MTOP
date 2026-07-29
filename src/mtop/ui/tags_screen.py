@@ -37,7 +37,7 @@ from mtop.cloud.jobs import (
     enrich_job_priorities,
     get_job_nodes,
     jobs_from_list_response,
-    list_jobs,
+    list_jobs
 )
 from mtop.cloud.monitoring import apply_display_status
 from mtop.config import config as cfg
@@ -47,6 +47,8 @@ from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.tabs import draw_hints, draw_tabs, hint_at, tab_at, tab_for_number
 from mtop.utils import reset_cached
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.constants import KEY_CTRL_C, KEY_ENTER_CHARS, KEY_ESC, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED, SEGMENT_PAIR_BASE
 
 TAG_RE = re.compile(r"#(?i:ID)?\d+")
 
@@ -62,7 +64,6 @@ SEGMENT_COLORS = [
     curses.COLOR_RED,
     curses.COLOR_WHITE,
 ]
-SEGMENT_PAIR_BASE = 16
 
 # tag -> palette index, assigned on first sight (stable for the session).
 _tag_color_indices: dict = {}
@@ -164,7 +165,7 @@ def aggregate_tags(jobs, queues=None):
             bucket = buckets.setdefault(
                 tag,
                 {"tag": tag, "gpus": 0, "jobs": 0, "no_tag": False,
-                 "job_list": []},
+                 "job_list": []}
             )
         bucket["gpus"] += gpus
         bucket["jobs"] += 1
@@ -255,8 +256,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
     """
     init_segment_colors()
     stdscr.keypad(True)
-    stdscr.nodelay(False)
-    stdscr.timeout(200)
+    restore_poll_mode(stdscr)
 
     state: dict = {"jobs": None, "error": None}
     visible_queues = None if initial_queues is None else set(initial_queues)
@@ -285,7 +285,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                 workspace_id=cfg.workspace_id,
                 region=cfg.region,
                 allocation_name=allocation_name,
-                status=[],
+                status=[]
             )
         except Exception as exc:
             state["error"] = str(exc)
@@ -316,7 +316,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                 # shared queue keeps this cheap (no per-queue pod fetches).
                 data = nodes.get_cluster_snapshot(
                     allocation_name,
-                    queue_names={getattr(cfg, "shared_queue", "shared")},
+                    queue_names={getattr(cfg, "shared_queue", "shared")}
                 )
             except Exception as exc:
                 data = {"nodes": [], "error": str(exc)}
@@ -346,7 +346,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                 node_names = get_job_nodes(
                     job_name,
                     cfg.workspace_api_key,
-                    cfg.workspace_id,
+                    cfg.workspace_id
                 )
                 result = {
                     "loading": False,
@@ -408,16 +408,8 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
         )
 
         # Header (rows 0-1): same text as on the Jobs view.
-        try:
-            stdscr.addstr(
-                0,
-                0,
-                header[: max(0, width - 1)],
-                curses.color_pair(3) | curses.A_BOLD,
-            )
-            stdscr.addstr(1, 0, "─" * max(0, width - 1), curses.color_pair(3))
-        except curses.error:
-            pass
+        safe_addstr(stdscr, 0, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
+        safe_addstr(stdscr, 1, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
 
         # Share bar (row 3, with an empty line before and after it): one
         # segment per tag, proportional to its share of the bar's total. The
@@ -432,10 +424,10 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                 if seg_width <= 0 or x >= width - 1:
                     continue
                 if key == "free":
-                    attr = curses.color_pair(2) | curses.A_DIM
+                    attr = curses.color_pair(PAIR_NORMAL) | curses.A_DIM
                     glyph = "░"
                 elif rows[key]["no_tag"]:
-                    attr = curses.color_pair(2) | curses.A_DIM
+                    attr = curses.color_pair(PAIR_NORMAL) | curses.A_DIM
                     glyph = "█"
                 else:
                     attr = segment_attr(rows[key]["tag"])
@@ -450,7 +442,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                     3,
                     1,
                     ("Fetching jobs" + dots)[: max(0, width - 2)],
-                    curses.color_pair(2),
+                    curses.color_pair(PAIR_NORMAL)
                 )
             elif capacity_mode and capacity is None:
                 dots = "." * (int(time.time() * 1.2) % 4)
@@ -458,7 +450,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                     3,
                     1,
                     ("Fetching queue capacity" + dots)[: max(0, width - 2)],
-                    curses.color_pair(2),
+                    curses.color_pair(PAIR_NORMAL)
                 )
             elif capacity_mode and (capacity or 0) <= 0:
                 text = "No GPUs in the selected queues"
@@ -466,7 +458,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                     3,
                     1,
                     text[: max(0, width - 2)],
-                    curses.color_pair(2) | curses.A_DIM,
+                    curses.color_pair(PAIR_NORMAL) | curses.A_DIM
                 )
             elif not capacity_mode and total_gpus <= 0:
                 text = "No running jobs"
@@ -476,7 +468,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                     3,
                     1,
                     text[: max(0, width - 2)],
-                    curses.color_pair(2) | curses.A_DIM,
+                    curses.color_pair(PAIR_NORMAL) | curses.A_DIM
                 )
             elif capacity_mode:
                 segments: list = [
@@ -510,19 +502,12 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
         info = f"{total_jobs} running jobs · {gpus_text} · {queues_text}"
         if state["error"]:
             info += " · API error (cached data)"
-        try:
-            stdscr.addstr(
-                5, 1, info[: max(0, width - 2)], curses.color_pair(6)
-            )
-            stdscr.addstr(6, 0, "─" * max(0, width - 1), curses.color_pair(3))
-            header_row = (
-                f"{'Tag':<{TAG_COL_W}} {'GPUs':>6} {'Jobs':>6} {'Share':>7}"
-            )
-            stdscr.addstr(
-                7, 0, header_row[: max(0, width - 1)], curses.color_pair(3)
-            )
-        except curses.error:
-            pass
+        safe_addstr(stdscr, 5, 1, info[: max(0, width - 2)], curses.color_pair(PAIR_INFO))
+        safe_addstr(stdscr, 6, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
+        header_row = (
+            f"{'Tag':<{TAG_COL_W}} {'GPUs':>6} {'Jobs':>6} {'Share':>7}"
+        )
+        safe_addstr(stdscr, 7, 0, header_row[: max(0, width - 1)], curses.color_pair(PAIR_HEADER))
 
         # Tag rows and, under expanded tags, their jobs (row 8+). Tag rows
         # are colored like their bar segments; the Share column uses the same
@@ -551,9 +536,9 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                     f"{row['gpus']:>6} {row['jobs']:>6} {share:>6.1f}%"
                 )
                 if highlighted:
-                    attr = curses.color_pair(1)
+                    attr = curses.color_pair(PAIR_SELECTED)
                 elif row["no_tag"]:
-                    attr = curses.color_pair(2) | curses.A_DIM
+                    attr = curses.color_pair(PAIR_NORMAL) | curses.A_DIM
                 else:
                     attr = segment_attr(row["tag"])
             else:
@@ -562,19 +547,11 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                 )
                 text = f"      {_job_gpus(job):>3} GPU  {label}"
                 attr = (
-                    curses.color_pair(1)
+                    curses.color_pair(PAIR_SELECTED)
                     if highlighted
-                    else curses.color_pair(2)
+                    else curses.color_pair(PAIR_NORMAL)
                 )
-            try:
-                stdscr.addstr(
-                    8 + i,
-                    0,
-                    text.ljust(max(0, width - 1))[: max(0, width - 1)],
-                    attr,
-                )
-            except curses.error:
-                pass
+            safe_addstr(stdscr, 8 + i, 0, text.ljust(max(0, width - 1))[: max(0, width - 1)], attr)
 
         # Footer: tabs panel on the left, hints after it.
         segments = [
@@ -596,7 +573,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                 row,
                 hint_x,
                 segments,
-                max(0, width - 1 - hint_x),
+                max(0, width - 1 - hint_x)
             )
         stdscr.refresh()
         return items, visible_rows
@@ -611,9 +588,9 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
             load_snapshot()
         items, visible_rows = draw()
         key = stdscr.getch()
-        if key == 3:  # Ctrl+C
+        if key == KEY_CTRL_C:
             return "quit"
-        if key == 27:  # Esc
+        if key == KEY_ESC:
             return "jobs"
         dest = tab_for_number(key)
         if dest and dest != "tags":
@@ -659,7 +636,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
             selected = 0
         elif key == curses.KEY_END:
             selected = max(0, len(items) - 1)
-        elif key in (10, 13, curses.KEY_ENTER) and items:
+        elif key in (*KEY_ENTER_CHARS, curses.KEY_ENTER) and items:
             kind, row, job = items[selected]
             if kind == "tag":
                 tag = row["tag"]
@@ -679,10 +656,9 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                     row["job_list"],
                     row["job_list"].index(job),
                     stdscr,
-                    nodes_state=nodes_state,
+                    nodes_state=nodes_state
                 )
-                stdscr.nodelay(False)
-                stdscr.timeout(200)
+                restore_poll_mode(stdscr)
         elif key in (ord("t"), ord("T")):
             capacity_mode = not capacity_mode
             if capacity_mode:
@@ -712,8 +688,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                 [("Queues", queues)],
                 selected_queues,
                 on_change=apply_queue_filter,
-                modal_title="Tag queues",
+                modal_title="Tag queues"
             )
             apply_queue_filter(result)
-            stdscr.nodelay(False)
-            stdscr.timeout(200)
+            restore_poll_mode(stdscr)

@@ -2,6 +2,8 @@ import curses
 from datetime import datetime, timedelta, timezone
 
 from mtop.text_utils import wrap_text, wrap_instance_type
+from mtop.ui.draw_utils import safe_addstr
+from mtop.ui.constants import PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_RUNNING, PAIR_SELECTED, PAIR_SUCCESS
 
 UTC_PLUS_3 = timezone(timedelta(hours=3))
 
@@ -18,20 +20,20 @@ def format_created_dt(value: str) -> str:
 
 def get_status_color(status, is_selected, default):
     if is_selected:
-        return curses.color_pair(1)
+        return curses.color_pair(PAIR_SELECTED)
 
     if status == "Running":
-        return curses.color_pair(7)
+        return curses.color_pair(PAIR_RUNNING)
     elif status == "Completed":
-        return curses.color_pair(4)
+        return curses.color_pair(PAIR_SUCCESS)
     elif status in ("Pending", "InQueue"):
-        return curses.color_pair(3)
+        return curses.color_pair(PAIR_HEADER)
     elif status == "Starting":
-        return curses.color_pair(6)
+        return curses.color_pair(PAIR_INFO)
     elif status == "Failed" or status == "Terminated":
-        return curses.color_pair(5)
+        return curses.color_pair(PAIR_ERROR)
     elif status == "Stopped":
-        return curses.color_pair(2) | curses.A_DIM
+        return curses.color_pair(PAIR_NORMAL) | curses.A_DIM
     else:
         return default
 
@@ -49,13 +51,13 @@ def priority_symbol(priority_class: str) -> str:
 
 def get_priority_color(symbol, is_selected, default):
     if is_selected:
-        return curses.color_pair(1)
+        return curses.color_pair(PAIR_SELECTED)
     if symbol == "H":
-        return curses.color_pair(5)
+        return curses.color_pair(PAIR_ERROR)
     if symbol == "L":
-        return curses.color_pair(3)
+        return curses.color_pair(PAIR_HEADER)
     if symbol == "M":
-        return curses.color_pair(4)
+        return curses.color_pair(PAIR_SUCCESS)
     return default
 
 
@@ -108,7 +110,7 @@ def draw_terminal_too_small(stdscr):
         for i, line in enumerate(lines):
             if i >= height:
                 break
-            stdscr.addstr(i, 0, line[: max(0, width - 1)], curses.color_pair(5))
+            stdscr.addstr(i, 0, line[: max(0, width - 1)], curses.color_pair(PAIR_ERROR))
     except curses.error:
         pass
 
@@ -120,10 +122,7 @@ def clear_row(stdscr, row, width, attr=0):
     safe_width = max(0, min(width, max_width))
     if safe_width == 0:
         return
-    try:
-        stdscr.addstr(row, 0, " " * safe_width, attr)
-    except curses.error:
-        pass
+    safe_addstr(stdscr, row, 0, " " * safe_width, attr)
 
 
 def draw_separator_line(stdscr, start_row, available_width):
@@ -153,7 +152,7 @@ def draw_header(stdscr, headers, start_row, col_widths, available_width):
             raise curses.error
         text = header[:col_width]
         stdscr.addstr(
-            start_row, x, text, curses.color_pair(3) | curses.A_BOLD
+            start_row, x, text, curses.color_pair(PAIR_HEADER) | curses.A_BOLD
         )
         x += col_width + 1
 
@@ -225,7 +224,7 @@ def draw_job_list(
     selected_job,
     expanded_job_names=None,
     node_states=None,
-    columns=None,
+    columns=None
 ):
     """Draw the list of jobs.
 
@@ -369,7 +368,7 @@ def draw_job_list(
         tree_lines = node_tree_lines(
             job.get("job_name"),
             expanded_job_names,
-            (node_states or {}).get(job.get("job_name"), {}),
+            (node_states or {}).get(job.get("job_name"), {})
         )
         job_display_data.append((wrapped_columns, max_lines, tree_lines))
 
@@ -411,7 +410,7 @@ def draw_job_list(
 
         # Highlight selected job
         color = (
-            curses.color_pair(1) if job_idx == selected_job else curses.color_pair(2)
+            curses.color_pair(PAIR_SELECTED) if job_idx == selected_job else curses.color_pair(PAIR_NORMAL)
         )
 
         # Clear all rows for this job
@@ -438,17 +437,17 @@ def draw_job_list(
                     text = ""
 
                 color = (
-                    curses.color_pair(1)
+                    curses.color_pair(PAIR_SELECTED)
                     if job_idx == selected_job
-                    else curses.color_pair(2)
+                    else curses.color_pair(PAIR_NORMAL)
                 )
                 display_text = text.ljust(col_width)[:col_width]
 
                 if headers[col_idx] == "Instance Type":
                     color = (
-                        curses.color_pair(1)
+                        curses.color_pair(PAIR_SELECTED)
                         if job_idx == selected_job
-                        else curses.color_pair(2) | curses.A_DIM
+                        else curses.color_pair(PAIR_NORMAL) | curses.A_DIM
                     )
                 elif headers[col_idx] in ("GPUs", "Utlz"):
                     display_text = text.rjust(col_width)[:col_width]
@@ -463,19 +462,16 @@ def draw_job_list(
 
                 if x + len(display_text) > available_width:
                     display_text = display_text[: max(0, available_width - x)]
-                try:
-                    stdscr.addstr(current_row + row_offset, x, display_text, color)
-                except curses.error:
-                    pass
+                safe_addstr(stdscr, current_row + row_offset, x, display_text, color)
                 x += col_width + 1
 
         tree_lines = tree_lines[
             : max(0, height - 2 - (current_row + max_lines))
         ]
         tree_attr = (
-            curses.color_pair(1)
+            curses.color_pair(PAIR_SELECTED)
             if job_idx == selected_job
-            else curses.color_pair(6)
+            else curses.color_pair(PAIR_INFO)
         )
         for offset, line in enumerate(tree_lines):
             row = current_row + max_lines + offset
@@ -485,7 +481,7 @@ def draw_job_list(
                     row,
                     2,
                     line[: max(0, available_width - 3)],
-                    tree_attr,
+                    tree_attr
                 )
             except curses.error:
                 pass
@@ -496,18 +492,10 @@ def draw_job_list(
                 (
                     jobs_data[job_idx].get("job_name"),
                     job_top,
-                    job_top + total_lines - 1,
+                    job_top + total_lines - 1
                 )
             )
-            try:
-                stdscr.addstr(
-                    current_row + total_lines,
-                    0,
-                    "-" * available_width,
-                    curses.color_pair(2) | curses.A_DIM,
-                )
-            except curses.error:
-                pass
+            safe_addstr(stdscr, current_row + total_lines, 0, "-" * available_width, curses.color_pair(PAIR_NORMAL) | curses.A_DIM)
             current_row += total_lines + 1
 
     return job_name_width, spans

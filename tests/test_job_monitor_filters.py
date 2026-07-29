@@ -33,19 +33,15 @@ def _make_monitor():
 
 
 class PipelineFixture(unittest.TestCase):
-    """A monitor instance plus the pipeline composed exactly as run() does."""
+    """A monitor instance plus the extracted filter/sort/clamp pipeline."""
 
     def setUp(self):
         self.monitor = _make_monitor()
 
     def pipeline(self, jobs):
         m = self.monitor
-        visible = m.filter_by_status(jobs, m.selected_statuses)
-        visible = m.filter_by_queue(visible)
-        m.jobs_data = m.sort_jobs(m.apply_filter(visible, m.search_query))
-        if m.selected_job >= len(m.jobs_data):
-            m.selected_job = max(0, len(m.jobs_data) - 1)
-        return m.jobs_data
+        m.all_jobs_data = jobs
+        return m._visible_jobs()
 
 
 class ApplyFilterTest(unittest.TestCase):

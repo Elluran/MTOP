@@ -64,7 +64,7 @@ class TabSpansTest(unittest.TestCase):
 
 class DrawHintsTest(unittest.TestCase):
     def _draw(self, segments, max_width=78):
-        stdscr = MagicMock()
+        stdscr = make_stdscr()
         spans = draw_hints(stdscr, 23, 5, segments, max_width, attr=0)
         return stdscr, spans
 
