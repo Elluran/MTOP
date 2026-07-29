@@ -37,7 +37,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 
 ```
 mtop/
-├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
+├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper; pytest + ruff config (E/W/F/I/UP/B/SIM, line-length 120)
 ├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns, enabled tabs (+ optional shared_queue, gpu_per_node, workspace_ns, ssh_dir)
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
@@ -56,6 +56,8 @@ mtop/
     │   ├── monitoring.py   # Per-job GPU utilization from the Monitoring API
     │   └── logs.py         # Fetch job logs from the API
     └── ui/                 # Curses UI components
+        ├── constants.py    # Named color pairs, key codes (Esc/Ctrl+C/Enter), poll timeout
+        ├── draw_utils.py   # safe_addstr (clipping, never raises) + restore_poll_mode helper
         ├── job_list.py     # Renders the scrollable job table; returns row spans for click hit-testing
         ├── mouse.py        # Mouse wheel + click helpers (incl. screen→window coord translation)
         ├── action_menu.py  # Per-job action menu and stop confirmation (both clickable)

@@ -87,11 +87,11 @@ observed to be ignored.
 
 ## 3. Results
 
-- Unit suite: **119 passed**, 1 failed —
-  `tests/test_cloud_data.py::NodesWorkloadTest::test_workload_field_mapping`
-  is a **pre-existing failure** (verified it also fails on the pristine tree
-  via `git stash`; unrelated to this feature).
-- Integration harness: **16/16 checks PASS**.
+- Unit suite: **205 passed** (the formerly pre-existing
+  `test_workload_field_mapping` failure has since been fixed).
+- Integration harness: **16/16 checks PASS**. (The "Tab filters" hint click
+  coordinate was updated after the Tags tab shifted the footer layout —
+  the check now clicks inside the current hint span.)
 
 ## 4. Reproducing
 

@@ -107,7 +107,9 @@ workspace_id = ""
 4. `pip install -e .`
 5. `mtop`
 
-Тесты: `PYTHONPATH=src python -m unittest discover -s tests -v`
+Тесты: `PYTHONPATH=src python -m unittest discover -s tests -v` (или `uv sync` и `uv run pytest` — pytest объявлен dev-зависимостью, пакет ставится в `.venv` из `src/`)
+
+Линт: `ruff check src/ tests/` (конфиг в `pyproject.toml`)
 
 
 ## Клавиши
