@@ -11,16 +11,11 @@ TOKEN_FILE = Path(cfg.script_dir) / "token.json"
 
 
 def auth():
-    """
-    Authenticate a service account and obtain an access token.
+    """Authenticate the configured service account and obtain a token.
 
-    Args:
-        client_id (str): The client ID of the service account.
-        client_secret (str): The client secret of the service account.
-        base_url (str): Base URL of the API (default is a placeholder).
-
-    Returns:
-        dict: Dictionary containing either the token or error details.
+    Credentials are read from the global config (``cfg.client_id`` /
+    ``cfg.client_secret``). Returns the decoded response: the token payload
+    on success, otherwise a dict with error details.
     """
     client_id = cfg.client_id
     client_secret = cfg.client_secret

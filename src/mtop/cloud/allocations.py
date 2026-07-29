@@ -13,7 +13,6 @@ def get_allocations(access_token: str, api_key: str, workspace_id: str):
         access_token (str): Bearer token from service_auth.
         api_key (str): API key for the user's workspace.
         workspace_id (str): Workspace ID (x-workspace-id).
-        base_url (str): Base URL for the API.
 
     Returns:
         list or dict: List of allocations on success, or error information.
@@ -112,18 +111,10 @@ def reset_allocation_status_cache():
 @cooldown(interval=20, skip_waiting_if_none=True)
 @cached_background_thread()
 def get_allocation_status():
-    """
-    Get the resource utilization status of an allocation.
+    """Get the GPU resource utilization status of the configured allocation.
 
-    Args:
-        allocation_id (str): ID of the allocation to check.
-        access_token (str): Bearer token for authorization.
-        api_key (str): API key for the user's workspace.
-        workspace_id (str): Workspace ID (x-workspace-id).
-        base_url (str): Base URL for the API.
-
-    Returns:
-        dict: Utilization metrics or error details.
+    Reads ``cfg.allocation_id`` and the workspace credentials from the global
+    config. Returns the decoded status dict, or ``None`` on any error.
     """
     access_token = get_token()
 

@@ -81,6 +81,21 @@ class CooldownTest(unittest.TestCase):
         self.assertEqual(calls, [1])
 
     @patch("mtop.utils.time.time")
+    def test_skip_waiting_if_none_calls_once_on_cold_cache(self, mock_time):
+        """Cold cache must invoke the function exactly once, even with a
+        realistic epoch timestamp (the second branch must not fire too)."""
+        calls = []
+
+        @cooldown(interval=10, skip_waiting_if_none=True)
+        def value():
+            calls.append(1)
+            return "ready"
+
+        mock_time.return_value = 1_780_000_000.0
+        self.assertEqual(value(), "ready")
+        self.assertEqual(calls, [1])
+
+    @patch("mtop.utils.time.time")
     def test_cache_is_keyed_by_arguments(self, mock_time):
         calls = []
 

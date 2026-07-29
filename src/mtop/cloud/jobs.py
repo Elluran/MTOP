@@ -192,15 +192,13 @@ def list_jobs(
     List jobs in a specified region.
 
     Args:
-        access_token (str): Bearer token obtained via service_auth.
         api_key (str): User API access key (x-api-key).
         workspace_id (str): Workspace ID (x-workspace-id).
-        base_url (str): API base URL.
         region (str): Region name. Default is "DGX2-MT".
         allocation_name (str, optional): Allocation name to filter by.
         status (list, optional): List of job statuses to filter.
         offset (int): Number of items to skip. Default is 0.
-        limit (int): Maximum number of items to return. Default is 6000.
+        limit (int): Maximum number of items to return. Default is 500.
 
     Returns:
         dict: Dictionary containing jobs or error details.
@@ -277,10 +275,8 @@ def delete_job(
     Args:
         job_name (str): Name of the job to delete.
         region (str): Region where the job was submitted.
-        access_token (str): Bearer token for authorization.
         api_key (str): API key for the user's workspace.
         workspace_id (str): Workspace ID (x-workspace-id).
-        base_url (str): Base URL of the API.
 
     Returns:
         dict: Deletion confirmation or error information.

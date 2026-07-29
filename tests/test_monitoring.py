@@ -79,6 +79,30 @@ class MonitoringRefreshTest(unittest.TestCase):
         self.assertEqual(set(result), {"run-1"})
         self.assertEqual(fetch.call_count, 1)
 
+    def test_failed_running_fetch_is_retried_after_short_delay(self):
+        """A failed fetch must not suppress retries for the whole interval."""
+        job = _running_job()
+        with mock.patch.object(
+            monitoring, "fetch_export_metrics_series", return_value=None
+        ) as fetch:
+            self.assertEqual(monitoring.get_job_gpu_utilization([job]), {})
+            self.assertEqual(fetch.call_count, 1)
+            # Aging the timestamp by just the failure delay (not the full
+            # REFRESH_INTERVAL_SECONDS) already allows a retry.
+            with monitoring._lock:
+                monitoring._running_updated_at -= (
+                    monitoring.FAILED_RETRY_DELAY_SECONDS
+                )
+            monitoring.get_job_gpu_utilization([job])
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_failed_group_fetch_returns_none(self):
+        job = _running_job()
+        with mock.patch.object(
+            monitoring, "fetch_export_metrics_series", return_value=None
+        ):
+            self.assertIsNone(monitoring._fetch_running_util([job]))
+
 
 if __name__ == "__main__":
     unittest.main()

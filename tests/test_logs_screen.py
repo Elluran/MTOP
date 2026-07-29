@@ -1,6 +1,6 @@
 import unittest
 
-from mtop.ui.logs_screen import normalize_logs, wrap_logs
+from mtop.ui.logs_screen import normalize_logs
 
 
 class NormalizeLogsTest(unittest.TestCase):
@@ -24,22 +24,6 @@ class NormalizeLogsTest(unittest.TestCase):
 
     def test_non_ascii_is_preserved(self):
         self.assertEqual(normalize_logs({"msg": "héllo"}), ['{', '  "msg": "héllo"', '}'])
-
-
-class WrapLogsTest(unittest.TestCase):
-    def test_blank_lines_are_kept(self):
-        self.assertEqual(
-            wrap_logs(["first", "   ", "second"], 80),
-            ["first", "", "second"],
-        )
-
-    def test_long_line_is_wrapped_to_width(self):
-        wrapped = wrap_logs(["abcdefghij"], 6)
-        self.assertEqual(wrapped, ["abcd", "efgh", "ij"])
-        self.assertTrue(all(len(line) <= 4 for line in wrapped))
-
-    def test_tiny_width_does_not_crash(self):
-        self.assertEqual(wrap_logs(["ab"], 1), ["a", "b"])
 
 
 if __name__ == "__main__":

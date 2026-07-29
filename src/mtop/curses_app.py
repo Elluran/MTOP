@@ -140,8 +140,6 @@ class JobMonitor:
     def __init__(self, stdscr):
         self.stdscr = stdscr
         self.selected_job = 0
-        self.prev_selected = -1
-        self.scroll_offset = 0
         setup_colors()
         self.search_query = ""
         self.status_options = [s for s in JOB_STATUSES if s != "ALL"]
@@ -203,6 +201,7 @@ class JobMonitor:
         self.header_prefix = "MTOP"
         self.header_suffix = f" - {random.choice(HEADER_PHRASES)}"
         self.header_revealed = 0
+        self.header_animation_stop = False
         self.screen_lock = threading.Lock()
 
     def resize_jobs_window(self):
@@ -468,7 +467,7 @@ class JobMonitor:
                     pass
 
             row = height - 1
-            tabs_end = self._draw_tabs(row, active="settings")
+            tabs_end = draw_tabs(self.stdscr, row, active="settings")
             hint = "↑↓ select · Enter change · Esc back · Ctrl+C quit"
             hint_x = tabs_end + 2
             if hint_x < width - 1:
@@ -607,7 +606,6 @@ class JobMonitor:
         Returns the key of the tab to switch to ("jobs", "queue", "jupyter",
         "nodes", "tags") or "quit".
         """
-        setup_colors()
         self.stdscr.nodelay(False)
         self.stdscr.timeout(-1)
         fields = ["Workspace", "Allocation", "Queue", "Tabs"]
@@ -659,7 +657,6 @@ class JobMonitor:
                     self._edit_queue_field()
                 else:
                     self._edit_tabs_field()
-                setup_colors()
                 self.stdscr.nodelay(False)
                 self.stdscr.timeout(-1)
 
@@ -911,7 +908,7 @@ class JobMonitor:
 
     def _paint_header_line(self):
         """Repaint just the header row (row 0). Caller must hold screen_lock."""
-        height, width = self.stdscr.getmaxyx()
+        _, width = self.stdscr.getmaxyx()
         header = self.header_prefix + self.header_suffix[: self.header_revealed]
         self.stdscr.move(0, 0)
         self.stdscr.clrtoeol()
@@ -929,18 +926,12 @@ class JobMonitor:
         """
         total = len(self.header_suffix)
         for i in range(1, total + 1):
+            if self.header_animation_stop:
+                break
             time.sleep(0.08)
             self.header_revealed = i
             with self.screen_lock:
                 self._paint_header_line()
-
-    def _draw_tabs(self, row, active="jobs"):
-        """Draw the tab panel at ``row`` starting from the left edge.
-
-        Only the currently active tab is colored; the others are dimmed.
-        Returns the x position just after the last drawn tab.
-        """
-        return draw_tabs(self.stdscr, row, active=active)
 
     def draw_footer(self):
         """Draw the footer: tabs on the bottom-left, statuses on the right.
@@ -970,7 +961,7 @@ class JobMonitor:
         row = height - 1
 
         # Tabs panel in the bottom-left corner.
-        tabs_end = self._draw_tabs(row)
+        tabs_end = draw_tabs(self.stdscr, row)
 
         # Statuses right-aligned on the same row.
         status_x = max(tabs_end + 1, width - 1 - len(status_text))
@@ -1146,8 +1137,6 @@ class JobMonitor:
                 self.jobs_window,
                 self.jobs_data,
                 self.selected_job,
-                self.prev_selected,
-                self.scroll_offset,
                 self.expanded_job_names,
                 node_states,
                 columns=self.visible_columns,
@@ -1181,10 +1170,11 @@ class JobMonitor:
 
             # Draw prompt over footer
             prompt = f"Filter: {query}"
-            self.stdscr.move(self.height - 1, 0)
-            self.stdscr.clrtoeol()
-            self.stdscr.addstr(self.height - 1, 0, prompt, curses.color_pair(6))
-            self.stdscr.refresh()
+            with self.screen_lock:
+                self.stdscr.move(self.height - 1, 0)
+                self.stdscr.clrtoeol()
+                self.stdscr.addstr(self.height - 1, 0, prompt, curses.color_pair(6))
+                self.stdscr.refresh()
 
             key = self.stdscr.getch()
 
@@ -1217,7 +1207,8 @@ class JobMonitor:
         curses.curs_set(0)  # Hide cursor
         # Type out the header suffix in parallel; the fetch/render loop starts
         # immediately and is never blocked by the animation.
-        threading.Thread(target=self.animate_header, daemon=True).start()
+        animation = threading.Thread(target=self.animate_header, daemon=True)
+        animation.start()
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
 
@@ -1234,6 +1225,16 @@ class JobMonitor:
         # until the (potentially slow) network fetches returned.
         self.allocation_name = self.current_allocation_name(block=False)
 
+        try:
+            self._main_loop()
+        finally:
+            # Stop the startup animation before curses teardown; otherwise a
+            # quit within the ~2.4s animation window lets the thread draw to a
+            # destroyed screen.
+            self.header_animation_stop = True
+            animation.join(timeout=0.5)
+
+    def _main_loop(self):
         while True:
             try:
                 response = list_jobs(
@@ -1287,8 +1288,8 @@ class JobMonitor:
                 if "all" in gpu and "current" in gpu:
                     self.gpu_total = int(gpu["all"])
                     self.gpu_used = int(gpu["current"])
-            except (TypeError, ValueError) as exc:
-                logging.warning("invalid allocation status: %s", exc)
+            except Exception as exc:
+                logging.warning("allocation status refresh failed: %s", exc)
 
             if getattr(cfg, "queue_name", None):
                 try:
@@ -1308,19 +1309,15 @@ class JobMonitor:
             elif key == 3:  # Ctrl+C
                 break
             elif key == curses.KEY_UP and self.selected_job > 0:
-                self.prev_selected = self.selected_job
                 self.selected_job -= 1
             elif key == curses.KEY_DOWN and self.selected_job < len(self.jobs_data) - 1:
-                self.prev_selected = self.selected_job
                 self.selected_job += 1
             elif key == curses.KEY_MOUSE:
                 event = mouse_event()
                 direction = wheel_direction(event)
                 if direction < 0 and self.selected_job > 0:
-                    self.prev_selected = self.selected_job
                     self.selected_job -= 1
                 elif direction > 0 and self.selected_job < len(self.jobs_data) - 1:
-                    self.prev_selected = self.selected_job
                     self.selected_job += 1
                 elif (
                     direction == 0

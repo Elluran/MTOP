@@ -1,5 +1,4 @@
 import curses
-import logging
 from datetime import datetime, timedelta, timezone
 
 from mtop.text_utils import wrap_text, wrap_instance_type
@@ -224,8 +223,6 @@ def draw_job_list(
     stdscr,
     jobs_data,
     selected_job,
-    bottommost_job,
-    scroll_offset,
     expanded_job_names=None,
     node_states=None,
     columns=None,
@@ -399,10 +396,8 @@ def draw_job_list(
             break
 
     for job_idx in range(len(jobs_data)):
-        if job_idx < scroll_offset or job_idx < skip_lines:
+        if job_idx < skip_lines:
             continue
-        # if current_row >= height - 2:  # Stop if we run out of space
-        #     break
 
         wrapped_columns, max_lines, tree_lines = job_display_data[job_idx]
         job_top = current_row
@@ -429,27 +424,18 @@ def draw_job_list(
                 except curses.error:
                     pass
 
-        # logging.info(f"{max_lines=}")
-        # Draw wrapped content for each column
-        for row_offset in range(max_lines):
+        # Draw wrapped content for each column        for row_offset in range(max_lines):
             x = 0
             for col_idx, (wrapped_lines, col_width) in enumerate(
                 zip(wrapped_columns, col_widths)
             ):
-                # logging.info(f"{col_idx=}, {job_idx=}")
                 header = headers[col_idx]
                 col_width = col_widths[header]
-
-                # logging.info(f"{wrapped_lines=}")
 
                 if row_offset < len(wrapped_lines):
                     text = wrapped_lines[row_offset]
                 else:
                     text = ""
-
-                # logging.info(f"{text=}")
-                # logging.info(f"{row_offset=}")
-                # logging.info("")
 
                 color = (
                     curses.color_pair(1)
@@ -480,7 +466,6 @@ def draw_job_list(
                 try:
                     stdscr.addstr(current_row + row_offset, x, display_text, color)
                 except curses.error:
-                    logging.info("curses.error 194 job_list.py")
                     pass
                 x += col_width + 1
 

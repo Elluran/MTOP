@@ -1,7 +1,6 @@
 import curses
 import unittest
-from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from helpers import all_tabs, make_stdscr
 import mtop.ui.tags_screen as tags_screen

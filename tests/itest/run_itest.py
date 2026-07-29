@@ -129,9 +129,11 @@ def check(name, cond, detail=""):
 
 def main():
     # --- main view: click the Queue tab, then the "Tab filters" hint ---
+    # Hint x must land inside the "Tab filters" span, which starts right after
+    # the tab panel (tabs_end + 2 = 60 with all six tabs enabled).
     rc, result, output = run_mode(
         "main",
-        click_at(2.0, 12, 23) + click_at(1.0, 58, 23) + [(1.0, b"\x03")],
+        click_at(2.0, 12, 23) + click_at(1.0, 65, 23) + [(1.0, b"\x03")],
         cols=160,
     )
     check("main: exit clean", rc == 0, f"rc={rc}")

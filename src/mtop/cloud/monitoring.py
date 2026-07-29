@@ -19,6 +19,7 @@ POD_PHASE_METRIC = "mls_kube_pod_status_phase"
 HISTORY_WINDOW_SECONDS = 3600
 MAX_EXPORT_RANGE_MS = 24 * 3600 * 1000
 REFRESH_INTERVAL_SECONDS = 60
+FAILED_RETRY_DELAY_SECONDS = 10
 POD_REFRESH_INTERVAL_SECONDS = 20
 POD_LOOKBACK_SECONDS = 300
 FALLBACK_WORKERS = 10
@@ -58,17 +59,6 @@ def _get_project_id() -> str | None:
             return _project_id_cache
 
     return None
-
-
-def reset_project_id_cache() -> None:
-    """Forget the resolved monitoring project_id.
-
-    The project_id is derived from the configured allocation, so it must be
-    re-resolved whenever ``allocation_id`` changes.
-    """
-    global _project_id_cache
-    with _lock:
-        _project_id_cache = None
 
 
 def reset_monitoring_cache() -> None:
@@ -252,12 +242,13 @@ def fetch_export_metrics_series(
 
 def _fetch_util_for_window_group(
     job_windows: dict[str, tuple[int, int]],
-) -> dict[str, float]:
+) -> dict[str, float] | None:
+    """Average utilization for a window group; None when the fetch fails."""
     start_ms = min(window[0] for window in job_windows.values())
     end_ms = max(window[1] for window in job_windows.values())
     series = fetch_export_metrics_series(_build_match_filter(), start_ms, end_ms)
     if series is None:
-        return {}
+        return None
     return _average_util_by_job(series, job_windows)
 
 
@@ -300,7 +291,8 @@ def _fetch_pending_starting() -> set[str]:
     return _job_names_starting(series)
 
 
-def _fetch_running_util(jobs: list) -> dict[str, float]:
+def _fetch_running_util(jobs: list) -> dict[str, float] | None:
+    """Utilization of running jobs; None when a fetch fails (retry soon)."""
     job_windows: dict[str, tuple[int, int]] = {}
     for job in jobs:
         if job.get("status") != "Running":
@@ -316,7 +308,10 @@ def _fetch_running_util(jobs: list) -> dict[str, float]:
     groups = _group_job_windows(job_windows)
     util_by_job: dict[str, float] = {}
     for group in groups:
-        util_by_job.update(_fetch_util_for_window_group(group))
+        group_util = _fetch_util_for_window_group(group)
+        if group_util is None:
+            return None
+        util_by_job.update(group_util)
     return util_by_job
 
 
@@ -336,6 +331,8 @@ def _fetch_historical_util(jobs: list, generation: int) -> None:
     util_by_job: dict[str, float] = {}
     for group in _group_job_windows(job_windows):
         group_util = _fetch_util_for_window_group(group)
+        if group_util is None:
+            continue  # fetch failed; these jobs fall through to the fallback
         util_by_job.update(group_util)
         if group_util:
             _merge_util_updates(
@@ -395,6 +392,21 @@ def _merge_util_updates(
             _running_updated_at = time.time()
 
 
+def _note_running_fetch_failed(generation: int) -> None:
+    """Schedule a retry of a failed running-util fetch after a short delay.
+
+    Without this the freshness timestamp would suppress retries for the
+    whole REFRESH_INTERVAL_SECONDS even though no data arrived.
+    """
+    global _running_updated_at
+    with _lock:
+        if generation != _generation:
+            return
+        _running_updated_at = (
+            time.time() - REFRESH_INTERVAL_SECONDS + FAILED_RETRY_DELAY_SECONDS
+        )
+
+
 def _merge_pod_updates(updates: set[str], generation: int) -> None:
     global _pod_updated_at
     with _lock:
@@ -416,11 +428,14 @@ def _refresh_gpu_utilization(jobs: list, generation: int) -> None:
         ]
 
         running_util = _fetch_running_util(running_jobs)
-        _merge_util_updates(
-            running_util,
-            historical=False,
-            generation=generation,
-        )
+        if running_util is None:
+            _note_running_fetch_failed(generation)
+        else:
+            _merge_util_updates(
+                running_util,
+                historical=False,
+                generation=generation,
+            )
 
         _fetch_historical_util(historical_jobs, generation)
     finally:

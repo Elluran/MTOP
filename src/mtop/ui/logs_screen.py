@@ -16,16 +16,6 @@ def normalize_logs(value):
     return json.dumps(value, ensure_ascii=False, indent=2).splitlines()
 
 
-def wrap_logs(lines, width):
-    wrapped_logs = []
-    for line in lines:
-        if line.strip() == "":
-            wrapped_logs.append("")
-        else:
-            wrapped_logs.extend(wrap_text(line, max(1, width - 2)))
-    return wrapped_logs
-
-
 class LogPager:
     """Lazily wraps log lines so large logs don't block the UI.
 
