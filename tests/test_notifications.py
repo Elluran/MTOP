@@ -1,8 +1,9 @@
 import unittest
 from unittest import mock
 
-import mtop.ui.notifications as notifications
 from helpers import make_mock_win, make_stdscr
+
+import mtop.ui.notifications as notifications
 from mtop.ui.notifications import show_notification
 
 

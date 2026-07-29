@@ -1,4 +1,5 @@
 from pathlib import Path
+
 import toml
 import tomlkit
 
@@ -30,7 +31,7 @@ class Config:
     script_dir = Path(__file__).parent.parent.parent
     creds_path = script_dir / "creds.toml"
     _ensure_creds_file(creds_path)
-    with open(creds_path, "r") as file:
+    with open(creds_path) as file:
         creds = toml.load(file) or {}
 
     client_id = creds.get("client_id")
@@ -42,7 +43,7 @@ class Config:
     config_path = script_dir / "config.toml"
     if not config_path.exists():
         config_path.write_text("")
-    with open(config_path, "r") as file:
+    with open(config_path) as file:
         cfg = toml.load(file)
 
     region = cfg.get("region")
@@ -84,7 +85,7 @@ class Config:
         """
         if not self.config_path.exists():
             self.config_path.write_text("")
-        with open(self.config_path, "r") as file:
+        with open(self.config_path) as file:
             doc = tomlkit.load(file)
 
         for key, value in values.items():

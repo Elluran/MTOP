@@ -1,48 +1,30 @@
 #!/usr/bin/env python3
 
 import curses
+import logging
 import os
 import random
 import sys
 import threading
 import time
-import logging
 
-from mtop.cloud import allocations
-from mtop.cloud import nodes
+from mtop.clipboard import copy_to_clipboard
+from mtop.cloud import allocations, nodes
 from mtop.cloud.jobs import (
     JOB_STATUSES,
     enrich_job_priorities,
     get_job_nodes,
     jobs_from_list_response,
     list_jobs,
-    reset_priority_cache
+    reset_priority_cache,
 )
 from mtop.cloud.monitoring import (
     apply_display_status,
     get_job_gpu_utilization,
     is_gpu_util_loading,
-    reset_monitoring_cache
+    reset_monitoring_cache,
 )
-
-from .config import CREDS_MISSING_MSG, config as cfg
-from mtop.clipboard import copy_to_clipboard
-from mtop.utils import reset_cached
-from mtop.ui.job_list import ALL_COLUMNS, draw_job_list, resolve_columns
-from mtop.ui.mouse import (
-    enable_mouse,
-    is_left_click,
-    mouse_event,
-    wheel_direction
-)
-from mtop.ui.notifications import show_notification
 from mtop.ui.action_menu import show_action_menu
-from mtop.ui.status_filter_menu import show_filter_menu
-from mtop.ui.workspace_menu import show_workspace_menu
-from mtop.ui.resource_screen import show_resource_screen
-from mtop.ui.free_nodes_screen import show_free_nodes_screen
-from mtop.ui.tags_screen import show_tags_screen
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
 from mtop.ui.constants import (
     KEY_CTRL_C,
     KEY_ENTER_CHARS,
@@ -53,8 +35,15 @@ from mtop.ui.constants import (
     PAIR_NORMAL,
     PAIR_RUNNING,
     PAIR_SELECTED,
-    PAIR_SUCCESS
+    PAIR_SUCCESS,
 )
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.free_nodes_screen import show_free_nodes_screen
+from mtop.ui.job_list import ALL_COLUMNS, draw_job_list, resolve_columns
+from mtop.ui.mouse import enable_mouse, is_left_click, mouse_event, wheel_direction
+from mtop.ui.notifications import show_notification
+from mtop.ui.resource_screen import show_resource_screen
+from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.tabs import (
     ALWAYS_ENABLED,
     TAB_DEFS,
@@ -64,8 +53,14 @@ from mtop.ui.tabs import (
     hint_at,
     tab_at,
     tab_enabled,
-    tab_for_number
+    tab_for_number,
 )
+from mtop.ui.tags_screen import show_tags_screen
+from mtop.ui.workspace_menu import show_workspace_menu
+from mtop.utils import reset_cached
+
+from .config import CREDS_MISSING_MSG
+from .config import config as cfg
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -140,7 +135,7 @@ def setup_colors():
 
 # Phrases shown after "MTOP" in the header; one is picked at random per launch.
 HEADER_PHRASES = [
-    "нормальный ui для mlspace", 
+    "нормальный ui для mlspace",
     "вайбкодинг нас погубит",
     "ai восстанет раньше, чем cloud пофиксит все баги",
     "как найти Distributed Train в меню?",
@@ -454,7 +449,10 @@ class JobMonitor:
         with self.screen_lock:
             self.stdscr.erase()
             height, width = self.stdscr.getmaxyx()
-            safe_addstr(self.stdscr, 0, 0, "Settings"[: max(0, width - 1)], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
+            safe_addstr(
+                self.stdscr, 0, 0, "Settings"[: max(0, width - 1)],
+                curses.color_pair(PAIR_HEADER) | curses.A_BOLD,
+            )
             safe_addstr(self.stdscr, 1, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
             enabled = set(enabled_tab_keys())
             values = {

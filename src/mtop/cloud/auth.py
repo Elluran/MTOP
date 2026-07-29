@@ -1,6 +1,6 @@
+import json
 import os
 import time
-import json
 from pathlib import Path
 
 import requests
@@ -53,7 +53,7 @@ def auth():
 def get_token():
     # Check if token file exists
     if os.path.exists(TOKEN_FILE):
-        with open(TOKEN_FILE, "r") as f:
+        with open(TOKEN_FILE) as f:
             try:
                 token_data = json.load(f)
                 expires_at = token_data.get("expires_at", 0)
@@ -75,7 +75,7 @@ def get_token():
 
         return access_token
     else:
-        raise Exception(
+        raise RuntimeError(
             "Authentication failed: "
             f"{response.get('error_message') or response.get('detail') or 'Unknown error'}"
         )

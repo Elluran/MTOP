@@ -27,3 +27,14 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# ESCDELAY must be set before importing curses; the stub assignments before
+# the mtop imports are also intentional (import order is load-bearing here).
+"tests/itest/driver.py" = ["E402"]

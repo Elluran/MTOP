@@ -1,6 +1,9 @@
 from typing import Optional
-from .auth import get_token
+
 import requests
+
+from .auth import get_token
+
 
 def get_job_logs(
     job_name: str,

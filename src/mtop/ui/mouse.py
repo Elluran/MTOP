@@ -7,6 +7,7 @@ support click-to-copy in the job table.
 """
 
 import curses
+from contextlib import suppress
 
 # Wheel-down is not exposed as a named constant on some ncurses builds; fall
 # back to its well-known bitmask (1 << 21).
@@ -36,10 +37,8 @@ def disable_mouse():
     screens where selection matters (logs) should release it with this and
     re-enable it via ``enable_mouse`` when done.
     """
-    try:
+    with suppress(curses.error):
         curses.mousemask(0)
-    except curses.error:
-        pass
 
 
 def mouse_event():

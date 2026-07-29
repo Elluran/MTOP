@@ -1,7 +1,7 @@
 import curses
 
-from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
 from mtop.ui.constants import KEY_ESC, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED
+from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
 
 
 def show_filter_menu(
@@ -66,9 +66,9 @@ def show_filter_menu(
             is_selected = (section_index, item) in selected
             if section_index in radio_sections:
                 mark = "(*)" if is_selected else "( )"
-                return "  {} {}".format(mark, item)
+                return f"  {mark} {item}"
             checked = "x" if is_selected else " "
-            return "  [{}] {}".format(checked, item)
+            return f"  [{checked}] {item}"
         if row[0] == "header":
             return row[1]
         if row[0] == "placeholder":

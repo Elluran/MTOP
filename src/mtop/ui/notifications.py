@@ -1,7 +1,9 @@
 import curses
+
 from mtop.text_utils import wrap_text
-from mtop.ui.draw_utils import safe_addstr
 from mtop.ui.constants import PAIR_ERROR, PAIR_INFO, PAIR_NORMAL, PAIR_SUCCESS
+from mtop.ui.draw_utils import safe_addstr
+
 
 def show_notification(stdscr, message: str):
     """Show a notification message."""

@@ -7,17 +7,21 @@ from mtop.cloud import nodes
 from mtop.config import config as cfg
 from mtop.text_utils import truncate_text, wrap_text
 from mtop.ui.action_menu import show_confirmation_dialog
+from mtop.ui.constants import (
+    KEY_CTRL_C,
+    KEY_ENTER_CHARS,
+    KEY_ESC,
+    PAIR_ERROR,
+    PAIR_HEADER,
+    PAIR_INFO,
+    PAIR_NORMAL,
+    PAIR_SELECTED,
+)
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
 from mtop.ui.notifications import show_notification
 from mtop.ui.status_filter_menu import show_filter_menu
-from mtop.ui.mouse import (
-    is_left_click,
-    mouse_event,
-    wheel_direction,
-    window_coords
-)
 from mtop.ui.tabs import draw_hints, draw_tabs, hint_at, tab_at, tab_for_number
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
-from mtop.ui.constants import KEY_CTRL_C, KEY_ENTER_CHARS, KEY_ESC, PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED
 
 # Footer hint actions mapped to the keypress that triggers them, so a click
 # can be dispatched through the normal key handling of the view.
@@ -701,7 +705,8 @@ def show_resource_screen(
             sort_gpu_desc = True
             selected[mode] = 0
         elif key == ord("/"):
-            def apply_live_query(value):
+            def apply_live_query(value, mode=mode, all_rows=all_rows, kind=kind,
+                                 queue=queue, pending=pending, sort_gpu_desc=sort_gpu_desc):
                 query[mode] = value
                 if mode == "nodes":
                     live_rows = _filter_nodes(
@@ -738,7 +743,9 @@ def show_resource_screen(
                 states = ["all", "used", "full", "partial", "free"]
                 kinds = ["ALL", "Job", "Jupyter"]
 
-                def apply_nodes_filter(selection):
+                def apply_nodes_filter(selection, queues=queues, mode=mode,
+                                       all_rows=all_rows, pending=pending,
+                                       sort_gpu_desc=sort_gpu_desc):
                     nonlocal occupancy, kind
                     occupancy = next(
                         (
@@ -795,7 +802,9 @@ def show_resource_screen(
             else:
                 status_options = ["running", "all"]
 
-                def apply_jupyter_filter(selection):
+                def apply_jupyter_filter(selection, queues=queues, mode=mode,
+                                         all_rows=all_rows, pending=pending,
+                                         sort_gpu_desc=sort_gpu_desc):
                     nonlocal running_only
                     status = next(
                         (

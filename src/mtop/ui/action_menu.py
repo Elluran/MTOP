@@ -1,13 +1,14 @@
 import curses
 import subprocess
-from mtop.text_utils import wrap_text
+
 from mtop.cloud.jobs import delete_job, restart_job
 from mtop.config import config as cfg
 from mtop.ssh import ssh_command
-from mtop.ui.logs_screen import show_logs_screen
-from mtop.ui.notifications import show_notification
-from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
+from mtop.text_utils import wrap_text
 from mtop.ui.constants import KEY_ESC, PAIR_ERROR, PAIR_HEADER, PAIR_NORMAL, PAIR_SELECTED
+from mtop.ui.logs_screen import show_logs_screen
+from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
+from mtop.ui.notifications import show_notification
 
 
 def show_confirmation_dialog(

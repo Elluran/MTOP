@@ -31,24 +31,29 @@ import curses
 import re
 import threading
 import time
+from contextlib import suppress
 
 from mtop.cloud import nodes
-from mtop.cloud.jobs import (
-    enrich_job_priorities,
-    get_job_nodes,
-    jobs_from_list_response,
-    list_jobs
-)
+from mtop.cloud.jobs import enrich_job_priorities, get_job_nodes, jobs_from_list_response, list_jobs
 from mtop.cloud.monitoring import apply_display_status
 from mtop.config import config as cfg
 from mtop.text_utils import truncate_text
 from mtop.ui.action_menu import show_action_menu
+from mtop.ui.constants import (
+    KEY_CTRL_C,
+    KEY_ENTER_CHARS,
+    KEY_ESC,
+    PAIR_HEADER,
+    PAIR_INFO,
+    PAIR_NORMAL,
+    PAIR_SELECTED,
+    SEGMENT_PAIR_BASE,
+)
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.tabs import draw_hints, draw_tabs, hint_at, tab_at, tab_for_number
 from mtop.utils import reset_cached
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
-from mtop.ui.constants import KEY_CTRL_C, KEY_ENTER_CHARS, KEY_ESC, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED, SEGMENT_PAIR_BASE
 
 TAG_RE = re.compile(r"#(?i:ID)?\d+")
 
@@ -88,12 +93,10 @@ TAG_COL_W = 22
 def init_segment_colors():
     """Initialize the extra color pairs used by the share bar (best effort)."""
     for index, color in enumerate(SEGMENT_COLORS):
-        try:
+        with suppress(curses.error):
             curses.init_pair(
                 SEGMENT_PAIR_BASE + index, color, curses.COLOR_BLACK
             )
-        except curses.error:
-            pass
 
 
 def tag_color_index(tag):
@@ -495,10 +498,11 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
             queues_text = "queues: " + ",".join(sorted(visible_queues))
         else:
             queues_text = "queues: NONE"
-        if capacity_mode and capacity:
-            gpus_text = f"{total_gpus} / {capacity} GPUs used"
-        else:
-            gpus_text = f"{total_gpus} GPUs used"
+        gpus_text = (
+            f"{total_gpus} / {capacity} GPUs used"
+            if capacity_mode and capacity
+            else f"{total_gpus} GPUs used"
+        )
         info = f"{total_jobs} running jobs · {gpus_text} · {queues_text}"
         if state["error"]:
             info += " · API error (cached data)"
@@ -677,7 +681,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                     (0, q) for q in queues if q in visible_queues
                 }
 
-            def apply_queue_filter(selection):
+            def apply_queue_filter(selection, queues=queues):
                 nonlocal visible_queues
                 chosen = {item for (sec, item) in selection if sec == 0}
                 visible_queues = None if set(queues) <= chosen else chosen

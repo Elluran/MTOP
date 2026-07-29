@@ -9,8 +9,9 @@ proven behavior-preserving.
 import unittest
 from unittest import mock
 
-import mtop.curses_app as app_mod
 from helpers import make_stdscr
+
+import mtop.curses_app as app_mod
 
 
 def _job(name, status="Running", desc="desc", queue="q1", gpus=1, created="2026-07-01"):

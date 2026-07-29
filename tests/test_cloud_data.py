@@ -1,14 +1,13 @@
-import unittest
 import time
+import unittest
 from unittest.mock import Mock, patch
 
-from mtop.cloud import jobs
+from mtop.cloud import jobs, monitoring, nodes
 from mtop.cloud.jobs import (
     _fetch_queue_priorities,
     enrich_job_priorities,
     jobs_from_list_response,
 )
-from mtop.cloud import monitoring
 from mtop.cloud.monitoring import (
     MAX_EXPORT_RANGE_MS,
     _average_util_by_job,
@@ -21,7 +20,6 @@ from mtop.cloud.monitoring import (
     job_gpu_util_window,
     reset_monitoring_cache,
 )
-from mtop.cloud import nodes
 from mtop.cloud.nodes import (
     _node_total_gpu,
     _workload,

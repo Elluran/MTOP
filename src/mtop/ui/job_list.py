@@ -1,9 +1,10 @@
 import curses
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
-from mtop.text_utils import wrap_text, wrap_instance_type
-from mtop.ui.draw_utils import safe_addstr
+from mtop.text_utils import wrap_instance_type, wrap_text
 from mtop.ui.constants import PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_RUNNING, PAIR_SELECTED, PAIR_SUCCESS
+from mtop.ui.draw_utils import safe_addstr
 
 UTC_PLUS_3 = timezone(timedelta(hours=3))
 
@@ -182,10 +183,7 @@ def seconds_to_dhm(time_str):
     """
     # Extract the numeric value
     try:
-        if isinstance(time_str, str):
-            seconds = int(time_str.rstrip("s"))
-        else:
-            seconds = int(time_str)
+        seconds = int(time_str.rstrip("s")) if isinstance(time_str, str) else int(time_str)
     except (TypeError, ValueError):
         return "—"
 
@@ -416,12 +414,10 @@ def draw_job_list(
         # Clear all rows for this job
         for row_offset in range(max_lines):
             if current_row + row_offset < height - 1:
-                try:
+                with suppress(curses.error):
                     clear_row(
                         stdscr, current_row + row_offset, available_width, color
                     )
-                except curses.error:
-                    pass
 
         # Draw wrapped content for each column        for row_offset in range(max_lines):
             x = 0
@@ -431,10 +427,7 @@ def draw_job_list(
                 header = headers[col_idx]
                 col_width = col_widths[header]
 
-                if row_offset < len(wrapped_lines):
-                    text = wrapped_lines[row_offset]
-                else:
-                    text = ""
+                text = wrapped_lines[row_offset] if row_offset < len(wrapped_lines) else ""
 
                 color = (
                     curses.color_pair(PAIR_SELECTED)
@@ -495,7 +488,10 @@ def draw_job_list(
                     job_top + total_lines - 1
                 )
             )
-            safe_addstr(stdscr, current_row + total_lines, 0, "-" * available_width, curses.color_pair(PAIR_NORMAL) | curses.A_DIM)
+            safe_addstr(
+                stdscr, current_row + total_lines, 0, "-" * available_width,
+                curses.color_pair(PAIR_NORMAL) | curses.A_DIM,
+            )
             current_row += total_lines + 1
 
     return job_name_width, spans

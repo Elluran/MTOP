@@ -18,8 +18,8 @@ hints (e.g. "Tab filters", "/ search") drawn next to the tabs.
 import curses
 
 from mtop.config import config as cfg
-from mtop.ui.draw_utils import safe_addstr
 from mtop.ui.constants import PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED
+from mtop.ui.draw_utils import safe_addstr
 
 # (key, label) in display order; keys double as the destination strings
 # returned by the tab views. Numbers are assigned dynamically (see

@@ -1,8 +1,9 @@
 import requests
 
-from .auth import get_token
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown, reset_cached
+
+from .auth import get_token
 
 
 def get_allocations(access_token: str, api_key: str, workspace_id: str):

@@ -3,10 +3,11 @@ import threading
 import time
 
 import requests
-from .auth import get_token
+
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown
 
+from .auth import get_token
 
 JOB_STATUSES = [
     "ALL",

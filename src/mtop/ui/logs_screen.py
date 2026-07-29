@@ -2,12 +2,12 @@ import curses
 import json
 
 from mtop.cloud.logs import get_job_logs
+from mtop.config import config as cfg
 from mtop.get_nfs_logs import get_logs
 from mtop.text_utils import wrap_text
-from mtop.ui.mouse import disable_mouse, enable_mouse
-from mtop.config import config as cfg
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
 from mtop.ui.constants import KEY_ESC, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.mouse import disable_mouse, enable_mouse
 
 
 def normalize_logs(value):
@@ -41,10 +41,7 @@ class LogPager:
         frags = self._cache.get(idx)
         if frags is None:
             line = self.lines[idx]
-            if line.strip() == "":
-                frags = [""]
-            else:
-                frags = wrap_text(line, max(1, (self.width or 1) - 2)) or [""]
+            frags = [""] if line.strip() == "" else wrap_text(line, max(1, (self.width or 1) - 2)) or [""]
             self._cache[idx] = frags
         return frags
 
@@ -108,7 +105,7 @@ def show_logs_screen(stdscr, job_name: str, search_nfs: bool = False):
         if not paths:
             return ["No logs were found on NFS for this job"], "None"
         try:
-            with open(paths[idx], "r") as file:
+            with open(paths[idx]) as file:
                 return file.read().splitlines(), paths[idx]
         except OSError as exc:
             return [f"Failed to read log: {exc}"], paths[idx]

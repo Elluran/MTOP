@@ -1,8 +1,7 @@
-from typing import List
 import textwrap
 
 
-def wrap_text(text: str, width: int) -> List[str]:
+def wrap_text(text: str, width: int) -> list[str]:
     """Wrap text using textwrap module."""
     if not text:
         return [""]
@@ -11,7 +10,7 @@ def wrap_text(text: str, width: int) -> List[str]:
     )
 
 
-def wrap_instance_type(text: str, width: int) -> List[str]:
+def wrap_instance_type(text: str, width: int) -> list[str]:
     splited = text.split(".")
     output = [splited[0]]
     for piece in splited[1:]:

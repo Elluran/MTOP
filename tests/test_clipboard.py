@@ -26,16 +26,14 @@ class ClipboardTest(unittest.TestCase):
         mocked_open.assert_not_called()
 
     def test_falls_back_to_stdout_without_tty(self):
-        with mock.patch("builtins.open", side_effect=OSError):
-            with mock.patch("sys.stdout") as stdout:
-                self.assertTrue(copy_to_clipboard("job-42"))
-                self.assertTrue(stdout.write.called)
+        with mock.patch("builtins.open", side_effect=OSError), mock.patch("sys.stdout") as stdout:
+            self.assertTrue(copy_to_clipboard("job-42"))
+            self.assertTrue(stdout.write.called)
 
     def test_false_when_nothing_writable(self):
-        with mock.patch("builtins.open", side_effect=OSError):
-            with mock.patch("sys.stdout") as stdout:
-                stdout.write.side_effect = OSError
-                self.assertFalse(copy_to_clipboard("job-42"))
+        with mock.patch("builtins.open", side_effect=OSError), mock.patch("sys.stdout") as stdout:
+            stdout.write.side_effect = OSError
+            self.assertFalse(copy_to_clipboard("job-42"))
 
 
 class IsLeftClickTest(unittest.TestCase):

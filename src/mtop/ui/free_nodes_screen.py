@@ -15,10 +15,10 @@ from collections import defaultdict
 import requests
 
 from mtop.cloud import nodes
+from mtop.ui.constants import KEY_CTRL_C, KEY_ESC, PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL
+from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction
 from mtop.ui.tabs import draw_tabs, tab_at, tab_for_number
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
-from mtop.ui.constants import KEY_CTRL_C, KEY_ESC, PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL
 
 
 def _kind(pod: dict) -> str:

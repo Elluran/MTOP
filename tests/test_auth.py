@@ -93,9 +93,8 @@ class GetTokenTest(unittest.TestCase):
     def test_auth_failure_raises(self):
         with mock.patch.object(
             auth_mod, "auth", return_value={"error_message": "nope"}
-        ):
-            with self.assertRaises(Exception):
-                auth_mod.get_token()
+        ), self.assertRaisesRegex(RuntimeError, "Authentication failed: nope"):
+            auth_mod.get_token()
 
 
 if __name__ == "__main__":

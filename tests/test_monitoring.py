@@ -1,8 +1,9 @@
 import unittest
 from unittest import mock
 
-import mtop.cloud.monitoring as monitoring
 from helpers import SyncThread
+
+import mtop.cloud.monitoring as monitoring
 
 
 def _running_job(name="job-1"):

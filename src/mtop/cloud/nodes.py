@@ -16,13 +16,15 @@ import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from datetime import datetime, timezone
 
 import requests
 
-from .auth import get_token
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown, reset_cached
+
+from .auth import get_token
 
 BASE_URL = "https://api.ai.cloud.ru/public/v2"
 _cluster_lock = threading.Lock()
@@ -200,13 +202,11 @@ def _workspace_notebook_workload(item: dict) -> dict:
     created_at = item.get("updated_at") or ""
     timestamp = item.get("creationTimestamp")
     if timestamp is not None:
-        try:
+        with suppress(TypeError, ValueError, OSError):
             created_at = datetime.fromtimestamp(
                 float(timestamp),
                 tz=timezone.utc
             ).isoformat()
-        except (TypeError, ValueError, OSError):
-            pass
     return {
         "id": item.get("uid") or item.get("id"),
         "kind": "Jupyter",
