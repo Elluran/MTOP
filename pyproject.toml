@@ -5,6 +5,8 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
+    "aiogram>=3.13.0",
+    "aiohttp-socks>=0.9.0",
     "requests>=2.32.5",
     "toml>=0.10.2",
     "tomlkit>=0.13.2",
@@ -12,3 +14,4 @@ dependencies = [
 
 [project.scripts]
 mtop = "mtop.curses_app:main_wrapper"
+mtop-tg = "mtop.tg.bot:main"

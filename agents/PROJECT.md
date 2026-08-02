@@ -29,9 +29,9 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 
 ```
 mtop/
-├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper
+├── pyproject.toml          # Entry points: mtop → curses_app; mtop-tg → tg.bot
 ├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name (+ optional shared_queue, gpu_per_node, workspace_ns)
-├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
+├── creds.toml              # Cloud.ru creds + optional telegram_bot_token / telegram_allow
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
     ├── config.py           # Loads creds.toml and config.toml (creates empty templates if absent) into a Config singleton
@@ -45,6 +45,9 @@ mtop/
     │   ├── nodes.py        # Allocation nodes/queues: free-nodes report + queue occupancy
     │   ├── monitoring.py   # Per-job GPU utilization from the Monitoring API
     │   └── logs.py         # Fetch job logs from the API
+    ├── tg/                 # Telegram bot (aiogram) over cloud/ — phone-friendly UI
+    │   ├── bot.py          # Handlers + polling entry (mtop-tg)
+    │   └── service.py      # Sync adapters + message formatting
     └── ui/                 # Curses UI components
         ├── job_list.py     # Renders the scrollable job table
         ├── action_menu.py  # Per-job action menu and stop confirmation
