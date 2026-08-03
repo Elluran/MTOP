@@ -22,7 +22,7 @@ import requests
 
 from .auth import get_token
 from mtop.config import config as cfg
-from mtop.utils import cached_background_thread, cooldown, reset_cached
+from mtop.utils import cached_background_thread, reset_cached
 
 BASE_URL = "https://api.ai.cloud.ru/public/v2"
 _cluster_lock = threading.Lock()
@@ -291,7 +291,8 @@ def get_cluster_snapshot(
             else:
                 capacity = dict(capacity, error=str(exc))
 
-    if force or not inventory or now - inventory["updated_at"] >= 20:
+    inventory_ttl = 5 if inventory and inventory.get("incomplete") else 20
+    if force or not inventory or now - inventory["updated_at"] >= inventory_ttl:
         try:
             queues = list_queues(cfg.allocation_id) or []
             if queue_names:
@@ -335,6 +336,11 @@ def get_cluster_snapshot(
                         queue_name = futures[future].get("name") or "—"
                         failed_queues.add(queue_name)
                         errors.append(f"{queue_name}: {exc}")
+            # Keep the previous slice for queues that failed this round so the UI
+            # does not flicker to zero — but mark the cache incomplete so the
+            # next caller retries soon instead of freezing stale shared/job
+            # numbers for the full TTL (that is what made "shared" stick at an
+            # old value like 8 while the rest of the bar kept updating).
             if inventory and failed_queues:
                 workloads.extend(
                     item
@@ -376,15 +382,21 @@ def get_cluster_snapshot(
             inventory = {
                 "updated_at": time.time(),
                 "workloads": workloads,
+                "incomplete": bool(failed_queues),
                 "error": "; ".join(errors) or None,
             }
             with _cluster_lock:
                 _inventory_cache[inventory_scope] = inventory
         except requests.exceptions.RequestException as exc:
             if not inventory:
-                inventory = {"updated_at": 0, "workloads": [], "error": str(exc)}
+                inventory = {
+                    "updated_at": 0,
+                    "workloads": [],
+                    "incomplete": True,
+                    "error": str(exc),
+                }
             else:
-                inventory = dict(inventory, error=str(exc))
+                inventory = dict(inventory, incomplete=True, error=str(exc))
 
     fallback = int(getattr(cfg, "gpu_per_node", 8) or 8)
     nodes_by_name = {}
@@ -448,6 +460,7 @@ def get_cluster_snapshot(
         "jupyter": jupyter,
         "capacity_updated_at": capacity.get("updated_at", 0),
         "inventory_updated_at": inventory.get("updated_at", 0),
+        "incomplete": bool(inventory.get("incomplete")),
         "error": capacity.get("error") or inventory.get("error"),
     }
 
@@ -573,14 +586,14 @@ def reset_queue_occupancy_cache() -> None:
     reset_cluster_cache()
 
 
-@cooldown(interval=20, skip_waiting_if_none=True)
-@cached_background_thread()
+@cached_background_thread(blocking_first=True)
 def get_queue_occupancy():
     """GPU occupancy of ``cfg.queue_name`` in the current allocation.
 
     Returns ``{"queue", "used", "total", "nodes"}`` or ``None`` before the
-    first fetch / on error. Refreshed on a background thread with a long
-    cooldown because it hits the rate-limited ``/nodes`` endpoint.
+    first fetch / on error. Snapshot TTL in :func:`get_cluster_snapshot`
+    rate-limits the underlying ``/nodes`` / pods calls; this wrapper only
+    memoizes the derived occupancy numbers on a background thread.
     """
     queue_name = getattr(cfg, "queue_name", None)
     if not queue_name or not cfg.allocation_id:
@@ -617,6 +630,7 @@ def get_queue_occupancy():
             if workload["kind"] == "Jupyter"
         ),
         "nodes": len(rows),
+        "incomplete": bool(snapshot.get("incomplete")),
         "updated_at": min(
             snapshot["capacity_updated_at"],
             snapshot["inventory_updated_at"],

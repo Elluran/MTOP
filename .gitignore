@@ -4,5 +4,4 @@ token.json
 *.egg-info
 creds.toml
 config.toml
-
-debug.log
+*.log

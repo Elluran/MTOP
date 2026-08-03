@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import toml
 import tomlkit
 
@@ -6,6 +7,11 @@ EMPTY_CREDS_TEMPLATE = """client_id = ""
 client_secret = ""
 workspace_api_key = ""
 workspace_id = ""
+telegram_bot_token = ""
+telegram_allow = []
+telegram_allow_names = {}
+telegram_admins = []
+telegram_proxy = ""
 """
 
 CREDS_MISSING_MSG = (
@@ -26,6 +32,20 @@ def creds_are_configured(creds: dict) -> bool:
     return all(creds.get(key) for key in CREDS_KEYS)
 
 
+def _parse_allow(value) -> set[int]:
+    if not value:
+        return set()
+    if isinstance(value, list):
+        return {int(x) for x in value}
+    return {int(x.strip()) for x in str(value).split(",") if x.strip()}
+
+
+def _parse_allow_names(value) -> dict[str, str]:
+    if not value or not isinstance(value, dict):
+        return {}
+    return {str(k): str(v) for k, v in value.items() if v}
+
+
 class Config:
     script_dir = Path(__file__).parent.parent.parent
     creds_path = script_dir / "creds.toml"
@@ -38,6 +58,19 @@ class Config:
     workspace_api_key = creds.get("workspace_api_key")
     workspace_id = creds.get("workspace_id")
     creds_missing = not creds_are_configured(creds)
+    telegram_bot_token = (
+        creds.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN") or ""
+    )
+    telegram_allow = _parse_allow(
+        creds.get("telegram_allow") or os.environ.get("TELEGRAM_ALLOW")
+    )
+    telegram_allow_names = _parse_allow_names(creds.get("telegram_allow_names"))
+    telegram_admins = _parse_allow(
+        creds.get("telegram_admins") or os.environ.get("TELEGRAM_ADMINS")
+    )
+    telegram_proxy = (
+        creds.get("telegram_proxy") or os.environ.get("TELEGRAM_PROXY") or ""
+    )
 
     config_path = script_dir / "config.toml"
     if not config_path.exists():
@@ -81,6 +114,61 @@ class Config:
 
         for key, value in values.items():
             setattr(self, key, value)
+
+    def _persist_creds_key(self, key: str, value) -> None:
+        with open(self.creds_path, "r") as file:
+            doc = tomlkit.load(file)
+        doc[key] = value
+        with open(self.creds_path, "w") as file:
+            tomlkit.dump(doc, file)
+
+    def is_telegram_admin(self, uid: int) -> bool:
+        return uid in self.telegram_admins
+
+    def list_telegram_allow(self) -> list[int]:
+        return sorted(self.telegram_allow)
+
+    def telegram_allow_label(self, uid: int) -> str | None:
+        return self.telegram_allow_names.get(str(int(uid)))
+
+    def set_telegram_allow_name(self, uid: int, label: str | None) -> None:
+        uid = int(uid)
+        key = str(uid)
+        label = (label or "").strip()
+        if not label or label == key:
+            return
+        if self.telegram_allow_names.get(key) == label:
+            return
+        self.telegram_allow_names[key] = label
+        self._persist_creds_key("telegram_allow_names", dict(self.telegram_allow_names))
+
+    def add_telegram_allow(self, uid: int, label: str | None = None) -> bool:
+        """Add uid to telegram_allow. Returns False if already present."""
+        uid = int(uid)
+        existed = uid in self.telegram_allow
+        if not existed:
+            self.telegram_allow.add(uid)
+            self._persist_creds_key("telegram_allow", sorted(self.telegram_allow))
+        if label:
+            self.set_telegram_allow_name(uid, label)
+        return not existed
+
+    def remove_telegram_allow(self, uid: int) -> bool:
+        """Remove uid from telegram_allow. Admins cannot be removed."""
+        uid = int(uid)
+        if uid in self.telegram_admins:
+            raise ValueError("cannot remove admin")
+        if uid not in self.telegram_allow:
+            return False
+        self.telegram_allow.discard(uid)
+        self._persist_creds_key("telegram_allow", sorted(self.telegram_allow))
+        key = str(uid)
+        if key in self.telegram_allow_names:
+            del self.telegram_allow_names[key]
+            self._persist_creds_key(
+                "telegram_allow_names", dict(self.telegram_allow_names)
+            )
+        return True
 
 
 config = Config()
