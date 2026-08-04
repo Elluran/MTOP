@@ -10,8 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from mtop.cloud.allocations import get_allocations
 from mtop.cloud import http
+from mtop.cloud.allocations import get_allocations
 from mtop.cloud.auth import get_token
 from mtop.config import config as cfg
 
