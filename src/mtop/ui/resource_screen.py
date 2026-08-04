@@ -199,8 +199,6 @@ def _jupyter_widths(rows, width):
         header: max(len(header), max((len(str(value(row) or "")) for row in rows), default=0))
         for header, value in _JUPYTER_COLUMNS
     }
-    # The Name column spends one cell on the selection marker.
-    widths["Name"] += 1
     separators = len(_JUPYTER_COLUMNS) - 1
     overflow = sum(widths.values()) + separators - max(0, width - 1)
     while overflow > 0:
@@ -232,9 +230,9 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
     offset = max(0, selected - visible + 1)
     for index, row in enumerate(rows[offset : offset + visible], start=offset):
         description = row.get("description") or "MISSING"
-        marker = ">" if index == selected else " "
+        is_selected = index == selected
         text = (
-            f"{marker}{truncate_text(row['task'], name_w - 1):<{name_w - 1}} "
+            f"{truncate_text(row['task'], name_w):<{name_w}} "
             f"{truncate_text(description, desc_w):<{desc_w}} "
             f"{truncate_text(row['status'], widths['Status']):<{widths['Status']}} "
             f"{truncate_text(row['node'] or '—', widths['Node']):<{widths['Node']}} "
@@ -243,24 +241,18 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
             f"{truncate_text(row['user'], widths['Owner']):<{widths['Owner']}} "
             f"{_age(row['created_at']):>{widths['Age']}}"
         )
-        try:
-            y = start_row + 1 + index - offset
-            stdscr.addstr(
+        y = start_row + 1 + index - offset
+        attr = curses.color_pair(PAIR_SELECTED) if is_selected else curses.color_pair(PAIR_NORMAL)
+        safe_addstr(stdscr, y, 0, text.ljust(max(0, width - 1))[: max(0, width - 1)], attr)
+        if not row.get("description") and not is_selected:
+            description_x = name_w + 1
+            safe_addstr(
+                stdscr,
                 y,
-                0,
-                text.ljust(max(0, width - 1))[: max(0, width - 1)],
-                curses.color_pair(PAIR_NORMAL)
+                description_x,
+                description[: max(0, min(desc_w, width - description_x - 1))],
+                curses.color_pair(PAIR_ERROR) | curses.A_BOLD
             )
-            if not row.get("description"):
-                description_x = name_w + 1
-                stdscr.addstr(
-                    y,
-                    description_x,
-                    description[: max(0, min(desc_w, width - description_x - 1))],
-                    curses.color_pair(PAIR_ERROR) | curses.A_BOLD
-                )
-        except curses.error:
-            pass
 
 
 def _show_jupyter_menu(stdscr, row, on_action=None):
