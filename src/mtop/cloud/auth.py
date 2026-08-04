@@ -7,6 +7,8 @@ import requests
 
 from mtop.config import config as cfg
 
+from . import http
+
 TOKEN_FILE = Path(cfg.script_dir) / "token.json"
 
 
@@ -25,7 +27,7 @@ def auth():
     headers = {"Content-Type": "application/json"}
 
     try:
-        response = requests.post(url, json=payload, headers=headers, timeout=30)
+        response = http.post(url, json=payload, headers=headers, timeout=30)
         try:
             data = response.json()
         except ValueError:

@@ -3,6 +3,7 @@ import requests
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown, reset_cached
 
+from . import http
 from .auth import get_token
 
 
@@ -27,7 +28,7 @@ def get_allocations(access_token: str, api_key: str, workspace_id: str):
     }
 
     try:
-        response = requests.get(url, headers=headers, timeout=30)
+        response = http.get(url, headers=headers, timeout=30)
         try:
             data = response.json()
         except ValueError:
@@ -127,7 +128,7 @@ def get_allocation_status():
     }
 
     try:
-        response = requests.get(url, headers=headers, timeout=30)
+        response = http.get(url, headers=headers, timeout=30)
         if response.status_code == 200:
             return response.json()
         else:

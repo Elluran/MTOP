@@ -2,6 +2,7 @@ from typing import Optional
 
 import requests
 
+from . import http
 from .auth import get_token
 
 
@@ -23,7 +24,7 @@ def get_job_logs(
     params = {"region": region}
 
     try:
-        r = requests.get(
+        r = http.get(
             url,
             headers=headers,
             stream=False,

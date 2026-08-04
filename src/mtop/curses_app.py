@@ -462,6 +462,7 @@ class JobMonitor:
                 "Tabs": ", ".join(
                     label for key, label in TAB_DEFS if key in enabled
                 ),
+                "Ignore proxy": "Yes" if getattr(cfg, "ignore_proxy", False) else "No",
             }
             label_w = max(len(field) for field in fields)
             start_row = SETTINGS_FIELDS_TOP
@@ -545,6 +546,22 @@ class JobMonitor:
         cfg.save(queue_name=chosen)
         self._reset_scope_caches()
 
+    def _edit_ignore_proxy_field(self):
+        """Modal single-select toggling the http_proxy/https_proxy bypass."""
+        chosen = show_workspace_menu(
+            self.stdscr, ["No", "Yes"], title="Ignore http_proxy/https_proxy"
+        )
+        self.stdscr.nodelay(False)
+        self.stdscr.timeout(-1)
+        if not chosen:
+            return
+        ignore = chosen == "Yes"
+        if ignore == bool(getattr(cfg, "ignore_proxy", False)):
+            return
+        cfg.save(ignore_proxy=ignore)
+        # Cached responses were fetched through the other proxy setting.
+        self._reset_scope_caches()
+
     def _edit_tabs_field(self):
         """Modal multi-select for the enabled bottom-panel tabs.
 
@@ -585,7 +602,7 @@ class JobMonitor:
         """
         self.stdscr.nodelay(False)
         self.stdscr.timeout(-1)
-        fields = ["Workspace", "Allocation", "Queue", "Tabs"]
+        fields = ["Workspace", "Allocation", "Queue", "Tabs", "Ignore proxy"]
         selected = 0
         while True:
             self._draw_settings_screen(fields, selected)
@@ -632,8 +649,10 @@ class JobMonitor:
                     self._edit_allocation_field()
                 elif edit_field == "Queue":
                     self._edit_queue_field()
-                else:
+                elif edit_field == "Tabs":
                     self._edit_tabs_field()
+                else:
+                    self._edit_ignore_proxy_field()
                 self.stdscr.nodelay(False)
                 self.stdscr.timeout(-1)
 

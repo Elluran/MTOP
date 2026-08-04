@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from mtop.cloud.allocations import get_allocations
+from mtop.cloud import http
 from mtop.cloud.auth import get_token
 from mtop.config import config as cfg
 
@@ -226,7 +227,7 @@ def fetch_export_metrics_series(
     params = {"match": match, "start": start_ms, "end": end_ms}
 
     try:
-        response = requests.get(url, headers=headers, params=params, timeout=60)
+        response = http.get(url, headers=headers, params=params, timeout=60)
         if response.status_code != 200:
             logging.warning(
                 "monitoring: export_metrics failed with status %s: %s",

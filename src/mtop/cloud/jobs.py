@@ -7,6 +7,7 @@ import requests
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown
 
+from . import http
 from .auth import get_token
 
 JOB_STATUSES = [
@@ -49,7 +50,7 @@ def _headers(api_key=None, workspace_id=None):
 
 def _fetch_queue_priorities(queue_id):
     headers = _headers()
-    response = requests.get(
+    response = http.get(
         f"https://api.ai.cloud.ru/public/v2/queues/{queue_id}/jobs",
         headers=headers,
         timeout=30,
@@ -66,7 +67,7 @@ def _fetch_queue_priorities(queue_id):
         offset = 0
         while True:
             try:
-                waiting_response = requests.get(
+                waiting_response = http.get(
                     (
                         "https://api.ai.cloud.ru/public/v2/queues/"
                         f"{queue_id}/awaiting-launch-resources"
@@ -168,7 +169,7 @@ def reset_priority_cache():
 
 
 def get_job_nodes(job_name, api_key=None, workspace_id=None):
-    response = requests.get(
+    response = http.get(
         f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}/nodes",
         headers=_headers(api_key, workspace_id),
         timeout=30,
@@ -221,7 +222,7 @@ def list_jobs(
         params["status"] = status
 
     try:
-        response = requests.get(url, headers=headers, params=params, timeout=60)
+        response = http.get(url, headers=headers, params=params, timeout=60)
         try:
             data = response.json()
         except ValueError:
@@ -294,7 +295,7 @@ def delete_job(
     params = {"region": region}
 
     try:
-        response = requests.delete(url, headers=headers, params=params, timeout=30)
+        response = http.delete(url, headers=headers, params=params, timeout=30)
         try:
             data = response.json()
         except ValueError:
@@ -351,7 +352,7 @@ def restart_job(
     payload = {"job_name": job_name}
 
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=30)
+        response = http.post(url, headers=headers, json=payload, timeout=30)
         try:
             data = response.json()
         except ValueError:

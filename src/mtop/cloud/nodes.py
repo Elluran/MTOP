@@ -24,6 +24,7 @@ import requests
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown, reset_cached
 
+from . import http
 from .auth import get_token
 
 BASE_URL = "https://api.ai.cloud.ru/public/v2"
@@ -41,7 +42,7 @@ def _headers() -> dict:
 
 
 def _get(path: str, params: dict | None = None):
-    response = requests.get(
+    response = http.get(
         f"{BASE_URL}{path}", headers=_headers(), params=params, timeout=30
     )
     response.raise_for_status()
@@ -79,7 +80,7 @@ def list_workspace_notebooks() -> list[dict]:
 
 
 def pause_notebook(notebook_uuid: str) -> dict:
-    response = requests.post(
+    response = http.post(
         f"{BASE_URL}/notebooks/v2/notebook/{notebook_uuid}/pause",
         headers=_headers(),
         timeout=30
@@ -109,7 +110,7 @@ def resume_notebook(
         "region": region or cfg.region or "DGX2-MT",
         "instance_type": instance_type or "free.0gpu",
     }
-    response = requests.post(
+    response = http.post(
         f"{BASE_URL}/notebooks/v1/{namespace}/notebook/{notebook_uuid}/resume",
         headers=_headers(),
         json=body,

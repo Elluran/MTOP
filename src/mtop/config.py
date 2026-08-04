@@ -72,6 +72,9 @@ class Config:
     # Visible job-table columns chosen in the "C" modal (subset of ALL_COLUMNS
     # in ui/job_list.py); None means all columns are shown.
     columns = cfg.get("columns")
+    # When true, API requests bypass the http_proxy/https_proxy environment
+    # variables (see cloud/http.py); toggled from the Settings tab.
+    ignore_proxy = cfg.get("ignore_proxy", False)
     # Enabled bottom-panel tabs chosen in the Settings tab (subset of TAB_DEFS
     # in ui/tabs.py); None means all tabs are shown. Jobs and Settings always
     # stay enabled. Tab numbers adapt to the enabled tabs (1..N).
