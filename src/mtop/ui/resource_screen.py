@@ -176,12 +176,56 @@ def _draw_nodes(stdscr, rows, selected, start_row, width, height):
         safe_addstr(stdscr, start_row + 1 + index - offset, 0, text.ljust(max(0, width - 1))[: max(0, width - 1)], attr)
 
 
+# (header, value); each column is sized to its longest value, never narrower
+# than its own header.
+_JUPYTER_COLUMNS = (
+    ("Name", lambda row: row["task"]),
+    ("Description", lambda row: row.get("description") or "MISSING"),
+    ("Status", lambda row: row["status"]),
+    ("Node", lambda row: row["node"] or "—"),
+    ("GPU", lambda row: row["gpu"]),
+    ("Queue", lambda row: row["queue"]),
+    ("Owner", lambda row: row["user"]),
+    ("Age", lambda row: _age(row["created_at"])),
+)
+
+# Only used when the content-sized table does not fit the terminal: these two
+# give up width (widest first) so the trailing columns stay visible.
+_JUPYTER_SHRINKABLE = {"Description": 12, "Name": 20}
+
+
+def _jupyter_widths(rows, width):
+    widths = {
+        header: max(len(header), max((len(str(value(row) or "")) for row in rows), default=0))
+        for header, value in _JUPYTER_COLUMNS
+    }
+    # The Name column spends one cell on the selection marker.
+    widths["Name"] += 1
+    separators = len(_JUPYTER_COLUMNS) - 1
+    overflow = sum(widths.values()) + separators - max(0, width - 1)
+    while overflow > 0:
+        header = max(
+            (h for h, floor in _JUPYTER_SHRINKABLE.items() if widths[h] > floor),
+            key=lambda h: widths[h],
+            default=None,
+        )
+        if header is None:
+            break
+        take = min(overflow, widths[header] - _JUPYTER_SHRINKABLE[header])
+        widths[header] -= take
+        overflow -= take
+    return widths
+
+
 def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
-    name_w = 36
-    desc_w = 14
+    widths = _jupyter_widths(rows, width)
+    name_w = widths["Name"]
+    desc_w = widths["Description"]
     header = (
-        f"{'Name':<{name_w}} {'Description':<{desc_w}} {'Status':<10} "
-        f"{'Node':<16} {'GPU':>3} {'Queue':<14} {'Owner':<16} {'Age':>4}"
+        f"{'Name':<{name_w}} {'Description':<{desc_w}} "
+        f"{'Status':<{widths['Status']}} {'Node':<{widths['Node']}} "
+        f"{'GPU':>{widths['GPU']}} {'Queue':<{widths['Queue']}} "
+        f"{'Owner':<{widths['Owner']}} {'Age':>{widths['Age']}}"
     )
     stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER))
     visible = max(1, height - start_row - 2)
@@ -192,10 +236,12 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
         text = (
             f"{marker}{truncate_text(row['task'], name_w - 1):<{name_w - 1}} "
             f"{truncate_text(description, desc_w):<{desc_w}} "
-            f"{truncate_text(row['status'], 10):<10} "
-            f"{truncate_text(row['node'] or '—', 16):<16} "
-            f"{row['gpu']:>3} {truncate_text(row['queue'], 14):<14} "
-            f"{truncate_text(row['user'], 16):<16} {_age(row['created_at']):>4}"
+            f"{truncate_text(row['status'], widths['Status']):<{widths['Status']}} "
+            f"{truncate_text(row['node'] or '—', widths['Node']):<{widths['Node']}} "
+            f"{row['gpu']:>{widths['GPU']}} "
+            f"{truncate_text(row['queue'], widths['Queue']):<{widths['Queue']}} "
+            f"{truncate_text(row['user'], widths['Owner']):<{widths['Owner']}} "
+            f"{_age(row['created_at']):>{widths['Age']}}"
         )
         try:
             y = start_row + 1 + index - offset
