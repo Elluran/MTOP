@@ -43,30 +43,24 @@ from mtop.ui.job_list import ALL_COLUMNS, draw_job_list, resolve_columns
 from mtop.ui.mouse import enable_mouse, is_left_click, mouse_event, wheel_direction
 from mtop.ui.notifications import show_notification
 from mtop.ui.resource_screen import show_resource_screen
+from mtop.ui.settings_screen import SettingsContext, show_settings_screen
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.tabs import (
-    ALWAYS_ENABLED,
-    TAB_DEFS,
     draw_hints,
     draw_tabs,
-    enabled_tab_keys,
     hint_at,
     tab_at,
     tab_enabled,
     tab_for_number,
 )
 from mtop.ui.tags_screen import show_tags_screen
-from mtop.ui.workspace_menu import show_workspace_menu
+from mtop.ui.workspace_menu import WORKSPACES, show_workspace_menu
 from mtop.utils import reset_cached
 
 from .config import CREDS_MISSING_MSG
 from .config import config as cfg
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
-
-# Selectable workspaces (API ``region``) offered on first launch when none is
-# configured yet; the choice is persisted to config.toml as ``region``.
-WORKSPACES = ["DGX2-MT", "A100-MT", "SR003", "SR004", "SR005", "SR006", "SR008"]
 
 # Rank used to sort the compact priority column meaningfully (H < M < L).
 PRIORITY_RANK = {
@@ -117,9 +111,6 @@ FOOTER_HINT_KEYS = {
     "sort": ord("S"),
     "columns": ord("C"),
 }
-
-# Row where the Settings tab draws its first editable field.
-SETTINGS_FIELDS_TOP = 3
 
 
 def setup_colors():
@@ -444,217 +435,23 @@ class JobMonitor:
         with self.job_nodes_lock:
             self.job_nodes_cache.clear()
 
-    def _draw_settings_screen(self, fields, selected):
-        """Draw the Settings tab: a list of fields with their current values."""
-        with self.screen_lock:
-            self.stdscr.erase()
-            height, width = self.stdscr.getmaxyx()
-            safe_addstr(
-                self.stdscr, 0, 0, "Settings"[: max(0, width - 1)],
-                curses.color_pair(PAIR_HEADER) | curses.A_BOLD,
-            )
-            safe_addstr(self.stdscr, 1, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
-            enabled = set(enabled_tab_keys())
-            values = {
-                "Workspace": cfg.region or "—",
-                "Allocation": self.allocation_name or "—",
-                "Queue": getattr(cfg, "queue_name", None) or "—",
-                "Tabs": ", ".join(
-                    label for key, label in TAB_DEFS if key in enabled
-                ),
-                "Ignore proxy": "Yes" if getattr(cfg, "ignore_proxy", False) else "No",
-            }
-            label_w = max(len(field) for field in fields)
-            start_row = SETTINGS_FIELDS_TOP
-            for i, field in enumerate(fields):
-                attr = curses.color_pair(PAIR_SELECTED) if i == selected else curses.color_pair(PAIR_NORMAL)
-                text = f"  {field.ljust(label_w)} : {values.get(field, '—')}"
-                safe_addstr(self.stdscr, start_row + i, 1, text.ljust(max(0, width - 2))[: max(0, width - 2)], attr)
-
-            row = height - 1
-            tabs_end = draw_tabs(self.stdscr, row, active="settings")
-            hint = "↑↓ select · Enter change · Esc back · Ctrl+C quit"
-            hint_x = tabs_end + 2
-            if hint_x < width - 1:
-                safe_addstr(self.stdscr, row, hint_x, hint[: max(0, width - 1 - hint_x)], curses.color_pair(PAIR_INFO))
-            self.stdscr.noutrefresh()
-            curses.doupdate()
-
-    def _edit_workspace_field(self):
-        """Modal single-select for the workspace (region)."""
-        chosen = show_workspace_menu(
-            self.stdscr, WORKSPACES, title="Select a workspace"
-        )
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(-1)
-        if not chosen or chosen == cfg.region:
-            return
-        cfg.save(region=chosen)
-        self._reset_scope_caches()
-        try:
-            self.allocation_name = self.current_allocation_name(block=True)
-        except Exception as exc:
-            self.allocation_name = None
-            show_notification(self.stdscr, f"Failed to resolve allocation: {exc}")
-
-    def _edit_allocation_field(self):
-        """Modal single-select for the allocation, scoping the whole app."""
-        try:
-            allocs = allocations.allocations_for_workspace()
-        except Exception as exc:
-            show_notification(self.stdscr, f"Failed to load allocations: {exc}")
-            return
-        alloc_by_name = {a.get("name"): a for a in allocs if a.get("name")}
-        names = sorted(alloc_by_name)
-        if not names:
-            show_notification(self.stdscr, "No allocations available for workspace")
-            return
-        chosen_name = show_workspace_menu(
-            self.stdscr, names, title="Select an allocation"
-        )
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(-1)
-        if not chosen_name:
-            return
-        saved = self._resolve_allocation_change(alloc_by_name[chosen_name])
-        # The queue prompt inside may have run; restore blocking input mode.
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(-1)
-        if saved is None:
-            return
-        cfg.save(**saved)
-        self.allocation_name = chosen_name
-        self._reset_scope_caches()
-
-    def _edit_queue_field(self):
-        """Modal single-select for the queue owning at least one node."""
-        try:
-            queue_names = nodes.queues_with_nodes(cfg.allocation_id)
-        except Exception as exc:
-            show_notification(self.stdscr, f"Failed to load queues: {exc}")
-            return
-        if not queue_names:
-            show_notification(self.stdscr, "No queues with nodes for allocation")
-            return
-        chosen = show_workspace_menu(
-            self.stdscr, queue_names, title="Select a queue"
-        )
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(-1)
-        if not chosen or chosen == getattr(cfg, "queue_name", None):
-            return
-        cfg.save(queue_name=chosen)
-        self._reset_scope_caches()
-
-    def _edit_ignore_proxy_field(self):
-        """Modal single-select toggling the http_proxy/https_proxy bypass."""
-        chosen = show_workspace_menu(
-            self.stdscr, ["No", "Yes"], title="Ignore http_proxy/https_proxy"
-        )
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(-1)
-        if not chosen:
-            return
-        ignore = chosen == "Yes"
-        if ignore == bool(getattr(cfg, "ignore_proxy", False)):
-            return
-        cfg.save(ignore_proxy=ignore)
-        # Cached responses were fetched through the other proxy setting.
-        self._reset_scope_caches()
-
-    def _edit_tabs_field(self):
-        """Modal multi-select for the enabled bottom-panel tabs.
-
-        Settings is not among the options and always stays enabled (it is
-        the only way back to this modal). Jobs can be disabled: its tab and
-        number shortcut disappear, though the main screen still shows jobs.
-        The choice is persisted to config.toml (``tabs``) and tab numbers
-        adapt to the enabled set on the next redraw.
-        """
-        selectable = [td for td in TAB_DEFS if td[0] not in ALWAYS_ENABLED]
-        labels = dict(selectable)
-        items = [label for _, label in selectable]
-        enabled = set(enabled_tab_keys())
-        selected = {
-            (0, labels[key])
-            for key, _ in selectable
-            if key in enabled
-        }
-        result = show_filter_menu(
-            self.stdscr,
-            [("Tabs", items)],
-            selected,
-            modal_title="Tabs"
-        )
-        chosen = {item for (sec, item) in result if sec == 0}
-        tabs = [key for key, label in selectable if label in chosen]
-        tabs += [key for key in ALWAYS_ENABLED if key not in tabs]
-        cfg.save(tabs=tabs)
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(-1)
-
     def open_settings_view(self):
-        """Settings tab: workspace/allocation/queue fields, each editable via
-        a modal single-select menu opened with Enter.
+        """Settings tab. Returns the next tab key or "quit".
 
-        Returns the key of the tab to switch to ("jobs", "queue", "jupyter",
-        "nodes", "tags") or "quit".
+        The allocation may be changed there, so the name it resolved to is
+        read back from the context.
         """
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(-1)
-        fields = ["Workspace", "Allocation", "Queue", "Tabs", "Ignore proxy"]
-        selected = 0
-        while True:
-            self._draw_settings_screen(fields, selected)
-            key = self.stdscr.getch()
-            if key == KEY_CTRL_C:
-                return "quit"
-            if key == KEY_ESC:
-                return "jobs"
-            if key == ord("Q") and tab_enabled("queue"):
-                return "queue"
-            dest = tab_for_number(key)
-            if dest == "settings":
-                continue
-            if dest:
-                return dest
-            edit_field = None
-            if key == curses.KEY_UP:
-                selected = (selected - 1) % len(fields)
-            elif key == curses.KEY_DOWN:
-                selected = (selected + 1) % len(fields)
-            elif key == curses.KEY_MOUSE:
-                event = mouse_event()
-                direction = wheel_direction(event)
-                if direction:
-                    selected = (selected + direction) % len(fields)
-                elif event is not None and is_left_click(event[2]):
-                    click_x, click_y = event[0], event[1]
-                    height, width = self.stdscr.getmaxyx()
-                    if click_y == height - 1:
-                        dest = tab_at(click_x, width)
-                        if dest and dest != "settings":
-                            return dest
-                    else:
-                        index = click_y - SETTINGS_FIELDS_TOP
-                        if 0 <= index < len(fields):
-                            selected = index
-                            edit_field = fields[index]
-            elif key in (ord("\n"), curses.KEY_ENTER):
-                edit_field = fields[selected]
-            if edit_field:
-                if edit_field == "Workspace":
-                    self._edit_workspace_field()
-                elif edit_field == "Allocation":
-                    self._edit_allocation_field()
-                elif edit_field == "Queue":
-                    self._edit_queue_field()
-                elif edit_field == "Tabs":
-                    self._edit_tabs_field()
-                else:
-                    self._edit_ignore_proxy_field()
-                self.stdscr.nodelay(False)
-                self.stdscr.timeout(-1)
+        ctx = SettingsContext(
+            allocation_name=self.allocation_name,
+            resolve_allocation_change=self._resolve_allocation_change,
+            reset_scope_caches=self._reset_scope_caches,
+            resolve_allocation_name=lambda: self.current_allocation_name(block=True),
+            screen_lock=self.screen_lock,
+        )
+        try:
+            return show_settings_screen(self.stdscr, ctx)
+        finally:
+            self.allocation_name = ctx.allocation_name
 
     def sort_jobs(self, jobs):
         key_fn = SORT_KEYS.get(self.sort_column, SORT_KEYS[DEFAULT_SORT_COLUMN])

@@ -65,18 +65,32 @@ def _recorder(name):
     return fn
 
 
-def _instrument_mouse():
-    """Record every mouse event decoded by curses_app's main loop."""
-    original = app_mod.mouse_event
+def _recorder2(name):
+    """Recorder for the module-level Settings field editors (stdscr, ctx)."""
+
+    def fn(stdscr, ctx):
+        recorded["menus"].append(name)
+
+    return fn
+
+
+def _instrument_mouse(*modules):
+    """Record every mouse event decoded by the view under test."""
     recorded["mouse"] = []
 
-    def wrapper(*args, **kwargs):
-        event = original(*args, **kwargs)
-        if event is not None:
-            recorded["mouse"].append(list(event))
-        return event
+    def instrument(module):
+        original = module.mouse_event
 
-    app_mod.mouse_event = wrapper
+        def wrapper(*args, **kwargs):
+            event = original(*args, **kwargs)
+            if event is not None:
+                recorded["mouse"].append(list(event))
+            return event
+
+        module.mouse_event = wrapper
+
+    for module in modules or (app_mod,):
+        instrument(module)
 
 
 def _setup_colors():
@@ -95,14 +109,16 @@ def main_view(stdscr):
 
 
 def settings_view(stdscr):
-    _instrument_mouse()
+    from mtop.ui import settings_screen
+
+    _instrument_mouse(settings_screen)
     for name in (
         "_edit_workspace_field",
         "_edit_allocation_field",
         "_edit_queue_field",
         "_edit_tabs_field",
     ):
-        setattr(app_mod.JobMonitor, name, _recorder(name))
+        setattr(settings_screen, name, _recorder2(name))
     app_mod.enable_mouse()
     recorded["result"] = app_mod.JobMonitor(stdscr).open_settings_view()
 

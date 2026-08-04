@@ -3,6 +3,10 @@ import curses
 from mtop.ui.constants import PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_SELECTED
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
 
+# Selectable workspaces (API ``region``), offered on first launch when none is
+# configured yet and in the Settings tab; persisted to config.toml as ``region``.
+WORKSPACES = ["DGX2-MT", "A100-MT", "SR003", "SR004", "SR005", "SR006", "SR008"]
+
 
 def show_workspace_menu(stdscr, workspaces, title="Select a workspace"):
     """Show a blocking, single-select startup menu of workspaces.
