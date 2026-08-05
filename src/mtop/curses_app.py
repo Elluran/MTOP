@@ -10,9 +10,11 @@ from mtop.clipboard import copy_to_clipboard
 from mtop.cloud import allocations, nodes
 from mtop.cloud.jobs import JOB_STATUSES
 from mtop.job_filters import (
+    NO_SORT,
     SORT_KEYS,
     all_statuses_selected,
     apply_search,
+    cycle_sort,
     filter_by_queue,
     filter_by_status,
     ordered_statuses,
@@ -55,6 +57,8 @@ logging.basicConfig(filename="debug.log", level=logging.INFO)
 
 # Footer hint actions mapped to the keypress that triggers them, so a mouse
 # click on a hint can be dispatched through the normal key handling.
+NO_SORT_LABEL = "None"
+
 FOOTER_HINT_KEYS = {
     "filter": ord("\t"),
     "search": ord("/"),
@@ -266,29 +270,30 @@ class JobMonitor:
         """Open the sort modal: column (radio) + direction (radio), persisted.
 
         Only the currently visible columns (see the "C" columns modal) are
-        offered as sort variants.
+        offered as sort variants, plus "None" for the unsorted state a third
+        click on a column header also produces.
         """
         sections = [
-            ("Sort by", list(self.visible_columns)),
+            ("Sort by", [NO_SORT_LABEL, *self.visible_columns]),
             ("Direction", ["Ascending", "Descending"]),
         ]
 
         def current_selection():
             direction = "Descending" if self.sort_descending else "Ascending"
-            return {(0, self.sort_column), (1, direction)}
+            return {(0, self.sort_column or NO_SORT_LABEL), (1, direction)}
 
         def apply_live(selection):
             column = next((item for (sec, item) in selection if sec == 0), None)
             direction = next((item for (sec, item) in selection if sec == 1), None)
-            if column in SORT_KEYS:
+            if column == NO_SORT_LABEL:
+                self.sort_column = NO_SORT
+            elif column in SORT_KEYS:
                 self.sort_column = column
             if direction:
                 self.sort_descending = direction == "Descending"
-            self.jobs_data = self.sort_jobs(self.jobs_data)
-            self.selected_job = min(
-                self.selected_job,
-                max(0, len(self.jobs_data) - 1)
-            )
+            # Re-filters from scratch: turning sorting off has to restore the
+            # API order, which re-sorting the already sorted list cannot do.
+            self._visible_jobs()
             self.draw_main_screen(flush=False)
 
         result = show_filter_menu(
@@ -421,6 +426,8 @@ class JobMonitor:
                 expanded_job_names=self.expanded_job_names,
                 node_states=self.state.nodes_states(self.expanded_job_names),
                 columns=self.visible_columns,
+                sort_column=self.sort_column,
+                sort_descending=self.sort_descending,
                 filter_label=self.filter_label(),
                 search_query=self.search_query,
                 allocation_name=self.state.allocation_name,
@@ -431,6 +438,25 @@ class JobMonitor:
             ),
             flush=flush
         )
+
+    def sort_by_column_at(self, x, y):
+        """Cycle the sort state of the column header clicked at (x, y).
+
+        Returns True when the click hit a header. The cycle is
+        ascending → descending → unsorted, and is persisted like the "S" modal.
+        """
+        header = self.screen.column_header_at(x, y)
+        if header is None or header not in SORT_KEYS:
+            return False
+        self.sort_column, self.sort_descending = cycle_sort(
+            self.sort_column, self.sort_descending, header
+        )
+        cfg.save(
+            sort_column=self.sort_column, sort_descending=self.sort_descending
+        )
+        self._visible_jobs()
+        self.draw_main_screen()
+        return True
 
     def copy_job_name_at(self, x, y):
         """Copy the job name under a left-click at screen coords (x, y)."""
@@ -551,7 +577,7 @@ class JobMonitor:
                             action = self.screen.hint_action_at(click_x)
                             if action is not None:
                                 curses.ungetch(FOOTER_HINT_KEYS[action])
-                    else:
+                    elif not self.sort_by_column_at(click_x, click_y):
                         self.copy_job_name_at(click_x, click_y)
             elif key in (ord("\n"), curses.KEY_ENTER) and self.jobs_data:
                 job_name = self.jobs_data[self.selected_job].get("job_name")

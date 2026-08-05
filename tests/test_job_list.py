@@ -4,6 +4,7 @@ from mtop.ui.job_list import (
     ALL_COLUMNS,
     format_created_dt,
     format_gpu_util,
+    header_text,
     node_tree_lines,
     priority_symbol,
     resolve_columns,
@@ -96,6 +97,16 @@ class JobListTest(unittest.TestCase):
         self.assertTrue(table_fits(20, 10, headers, col_widths))
         self.assertFalse(table_fits(5, 10, headers, col_widths))
         self.assertFalse(table_fits(20, 3, headers, col_widths))
+
+    def test_header_text_marks_the_sort_column(self):
+        self.assertEqual(header_text("Status", 10), "Status")
+        self.assertEqual(header_text("Status", 10, False), "Status\u25b2")
+        self.assertEqual(header_text("Status", 10, True), "Status\u25bc")
+
+    def test_header_text_fits_the_arrow_into_a_tight_column(self):
+        # "GPUs" fills its 4-cell column, so the arrow takes the last cell.
+        self.assertEqual(header_text("GPUs", 4, True), "GPU\u25bc")
+        self.assertEqual(header_text("Instance Type", 6), "Instan")
 
     def test_resolve_columns_defaults_to_all(self):
         self.assertEqual(resolve_columns(None), ALL_COLUMNS)

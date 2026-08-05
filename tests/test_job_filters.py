@@ -118,6 +118,12 @@ class SortJobsTest(unittest.TestCase):
         result = jf.sort_jobs(jobs, "Nope", False)
         self.assertEqual([j["job_name"] for j in result], ["b", "a"])
 
+    def test_no_sort_keeps_the_incoming_order(self):
+        jobs = [_job("b"), _job("a")]
+        result = jf.sort_jobs(jobs, jf.NO_SORT, True)
+        self.assertEqual([j["job_name"] for j in result], ["b", "a"])
+        self.assertIsNot(result, jobs)
+
 
 class ResolveSortTest(unittest.TestCase):
     def test_known_column_and_direction_kept(self):
@@ -128,6 +134,23 @@ class ResolveSortTest(unittest.TestCase):
             jf.resolve_sort("Nope", None),
             (jf.DEFAULT_SORT_COLUMN, jf.DEFAULT_SORT_DESCENDING),
         )
+
+    def test_persisted_no_sort_survives(self):
+        self.assertEqual(jf.resolve_sort(jf.NO_SORT, False), (jf.NO_SORT, False))
+
+
+class CycleSortTest(unittest.TestCase):
+    def test_click_cycles_ascending_descending_off(self):
+        state = jf.cycle_sort("Created", True, "GPUs")
+        self.assertEqual(state, ("GPUs", False))
+        state = jf.cycle_sort(*state, "GPUs")
+        self.assertEqual(state, ("GPUs", True))
+        column, _ = jf.cycle_sort(*state, "GPUs")
+        self.assertEqual(column, jf.NO_SORT)
+
+    def test_click_on_another_column_restarts_the_cycle(self):
+        self.assertEqual(jf.cycle_sort(jf.NO_SORT, True, "Status"), ("Status", False))
+        self.assertEqual(jf.cycle_sort("GPUs", True, "Status"), ("Status", False))
 
 
 class SelectedStatusesTest(unittest.TestCase):
@@ -206,6 +229,33 @@ class ComposedPipelineTest(unittest.TestCase):
         self.assertEqual([j["job_name"] for j in result], ["keep-1", "keep-2"])
         # Selection was clamped into the shrunken list.
         self.assertEqual(m.selected_job, 1)
+
+    def test_header_click_cycles_the_sort_and_persists_it(self):
+        m = self.monitor
+        m.state.all_jobs_data = [_job("b"), _job("c"), _job("a")]
+        m.sort_column, m.sort_descending = "Created", True
+
+        def click():
+            with mock.patch.object(
+                m.screen, "column_header_at", return_value="Job Name"
+            ), mock.patch.object(app_mod.cfg, "save") as save, mock.patch.object(
+                m, "draw_main_screen"
+            ):
+                self.assertTrue(m.sort_by_column_at(0, 8))
+            return save.call_args.kwargs
+
+        self.assertEqual(click()["sort_column"], "Job Name")
+        self.assertEqual([j["job_name"] for j in m.jobs_data], ["a", "b", "c"])
+        self.assertEqual(click()["sort_descending"], True)
+        self.assertEqual([j["job_name"] for j in m.jobs_data], ["c", "b", "a"])
+        # Third click drops sorting: the API order comes back.
+        self.assertEqual(click()["sort_column"], jf.NO_SORT)
+        self.assertEqual([j["job_name"] for j in m.jobs_data], ["b", "c", "a"])
+
+    def test_click_outside_the_header_row_is_not_a_sort(self):
+        m = self.monitor
+        with mock.patch.object(m.screen, "column_header_at", return_value=None):
+            self.assertFalse(m.sort_by_column_at(0, 20))
 
     def test_empty_result_clamps_selection_to_zero(self):
         m = self.monitor

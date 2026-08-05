@@ -2,8 +2,8 @@
 
 ``MainScreen`` owns the curses objects for the main view (the screen, the
 scrollable jobs window, the render lock) and the layout facts a click needs to
-be resolved — the Job Name column width, the drawn row spans and the footer
-hint spans. It is handed a ``MainFrame`` snapshot per draw, so it holds no job
+be resolved — the Job Name column width, the drawn row spans, the table header
+spans and the footer hint spans. It is handed a ``MainFrame`` snapshot per draw, so it holds no job
 state of its own: the owning app decides *what* is on screen, this module
 decides *where*.
 """
@@ -60,6 +60,8 @@ class MainFrame:
     columns: list
     filter_label: str
     search_query: str
+    sort_column: str = ""
+    sort_descending: bool = False
     allocation_name: str | None = None
     jobs_error: str | None = None
     gpu_used: int = 0
@@ -110,6 +112,9 @@ class MainScreen:
         # (in jobs_window coordinates) recorded by the last draw_job_list.
         self.job_name_col_width = 0
         self.job_row_spans = []
+        # Click-to-sort hit-testing: (header, row, start_x, end_x) spans of the
+        # table header row, also in jobs_window coordinates.
+        self.header_col_spans = []
         # Clickable footer hints: (action, start_x, end_x) spans recorded by
         # the last footer draw.
         self.footer_hint_spans = []
@@ -374,6 +379,16 @@ class MainScreen:
                 return job_name
         return None
 
+    def column_header_at(self, x, y):
+        """Column header under a left-click at screen coords (x, y), else None."""
+        win_y, win_x = self.jobs_window.getbegyx()
+        col = x - win_x
+        row = y - win_y
+        for header, header_row, start_x, end_x in self.header_col_spans:
+            if row == header_row and start_x <= col < end_x:
+                return header
+        return None
+
     def hint_action_at(self, x):
         """Footer hint action under a click at column ``x``, else None."""
         return hint_at(self.footer_hint_spans, x)
@@ -386,13 +401,19 @@ class MainScreen:
             self.jobs_window.erase()
             self._draw_header(frame)
             self._draw_gpu_usage(frame)
-            self.job_name_col_width, self.job_row_spans = draw_job_list(
+            (
+                self.job_name_col_width,
+                self.job_row_spans,
+                self.header_col_spans,
+            ) = draw_job_list(
                 self.jobs_window,
                 frame.jobs,
                 frame.selected_job,
                 frame.expanded_job_names,
                 frame.node_states,
-                columns=frame.columns
+                columns=frame.columns,
+                sort_column=frame.sort_column,
+                sort_descending=frame.sort_descending
             )
             self._draw_footer(frame)
 

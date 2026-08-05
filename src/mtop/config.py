@@ -179,7 +179,8 @@ class Config:
     # Directory with per-namespace SSH keys used by "SSH rank 0". Defaults to
     # ~/.ssh; set explicitly when $HOME doesn't point to the real home dir.
     ssh_dir = cfg.get("ssh_dir", "~/.ssh")
-    # Job list sorting chosen in the "S" modal: column header and direction.
+    # Job list sorting chosen in the "S" modal or by clicking a column header:
+    # column header and direction. An empty sort_column means no sorting.
     sort_column = cfg.get("sort_column")
     sort_descending = cfg.get("sort_descending")
     # Visible job-table columns chosen in the "C" modal (subset of ALL_COLUMNS

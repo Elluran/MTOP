@@ -46,6 +46,10 @@ SORT_KEYS = {
 DEFAULT_SORT_COLUMN = "Created"
 DEFAULT_SORT_DESCENDING = True
 
+# Sorting turned off: jobs keep the order the API returned them in. Stored in
+# config.toml as an empty ``sort_column`` (toml has no null).
+NO_SORT = ""
+
 
 def apply_search(jobs, query):
     """Filter jobs by a free-text query over the searchable fields."""
@@ -102,6 +106,8 @@ def filter_by_queue(jobs, hidden_queues):
 
 
 def sort_jobs(jobs, column, descending):
+    if column == NO_SORT:
+        return list(jobs)
     key_fn = SORT_KEYS.get(column, SORT_KEYS[DEFAULT_SORT_COLUMN])
     return sorted(
         jobs,
@@ -111,11 +117,30 @@ def sort_jobs(jobs, column, descending):
 
 
 def resolve_sort(column, descending):
-    """Validate a persisted sort choice, falling back to the defaults."""
+    """Validate a persisted sort choice, falling back to the defaults.
+
+    An empty ``column`` is the explicit "no sorting" state; a missing one
+    (``None``) means nothing was persisted yet.
+    """
+    if column != NO_SORT and column not in SORT_KEYS:
+        column = DEFAULT_SORT_COLUMN
     return (
-        column if column in SORT_KEYS else DEFAULT_SORT_COLUMN,
+        column,
         DEFAULT_SORT_DESCENDING if descending is None else descending,
     )
+
+
+def cycle_sort(column, descending, clicked):
+    """Next sort state after a click on the ``clicked`` column header.
+
+    Cycles ascending → descending → no sorting; clicking a different column
+    starts that cycle over on it.
+    """
+    if column != clicked:
+        return clicked, False
+    if not descending:
+        return clicked, True
+    return NO_SORT, DEFAULT_SORT_DESCENDING
 
 
 def resolve_selected_statuses(saved, status_options):

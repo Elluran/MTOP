@@ -85,6 +85,25 @@ class JobNameHitTestTest(unittest.TestCase):
         self.assertIsNone(screen.job_name_at(2, 3))
 
 
+class ColumnHeaderHitTestTest(unittest.TestCase):
+    def setUp(self):
+        self.screen = _make_screen()
+        # Header row 1 in jobs_window coordinates; the window starts at y=7.
+        self.screen.header_col_spans = [
+            ("Job Name", 1, 0, 20), ("Status", 1, 21, 30)
+        ]
+
+    def test_click_on_a_header_returns_its_column(self):
+        self.assertEqual(self.screen.column_header_at(0, 8), "Job Name")
+        self.assertEqual(self.screen.column_header_at(19, 8), "Job Name")
+        self.assertEqual(self.screen.column_header_at(21, 8), "Status")
+
+    def test_click_off_the_header_row_or_between_columns_is_ignored(self):
+        self.assertIsNone(self.screen.column_header_at(0, 9))
+        self.assertIsNone(self.screen.column_header_at(20, 8))
+        self.assertIsNone(self.screen.column_header_at(30, 8))
+
+
 @mock.patch("curses.color_pair", return_value=0)
 class FooterTest(unittest.TestCase):
     def _screen(self):
@@ -97,7 +116,7 @@ class FooterTest(unittest.TestCase):
         with all_tabs(), mock.patch.object(
             main_screen, "draw_hints", return_value=[]
         ) as draw_hints, mock.patch.object(
-            main_screen, "draw_job_list", return_value=(0, [])
+            main_screen, "draw_job_list", return_value=(0, [], [])
         ), mock.patch.object(main_screen.curses, "doupdate"):
             screen.draw(frame)
         return draw_hints.call_args[0][3]
@@ -138,12 +157,14 @@ class DrawTest(unittest.TestCase):
     def test_draw_records_the_job_list_layout(self, _pair):
         screen = _make_screen()
         spans = [("job-a", 1, 2)]
+        header_spans = [("Job Name", 1, 0, 18)]
         with all_tabs(), mock.patch.object(
-            main_screen, "draw_job_list", return_value=(18, spans)
+            main_screen, "draw_job_list", return_value=(18, spans, header_spans)
         ) as draw_job_list, mock.patch.object(main_screen.curses, "doupdate"):
             screen.draw(_frame(jobs=[{"job_name": "job-a"}], selected_job=0))
         self.assertEqual(screen.job_name_col_width, 18)
         self.assertEqual(screen.job_row_spans, spans)
+        self.assertEqual(screen.header_col_spans, header_spans)
         window, jobs, selected, expanded, node_states = draw_job_list.call_args[0]
         self.assertIs(window, screen.jobs_window)
         self.assertEqual(jobs, [{"job_name": "job-a"}])
@@ -152,7 +173,7 @@ class DrawTest(unittest.TestCase):
     def test_flush_false_skips_the_screen_update(self, _pair):
         screen = _make_screen()
         with all_tabs(), mock.patch.object(
-            main_screen, "draw_job_list", return_value=(0, [])
+            main_screen, "draw_job_list", return_value=(0, [], [])
         ), mock.patch.object(main_screen.curses, "doupdate") as doupdate:
             screen.draw(_frame(), flush=False)
             doupdate.assert_not_called()

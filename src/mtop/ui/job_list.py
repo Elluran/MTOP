@@ -152,7 +152,29 @@ def draw_separator_line(stdscr, start_row, available_width):
     stdscr.addstr(start_row, 0, "─" * safe_width)
 
 
-def draw_header(stdscr, headers, start_row, col_widths, available_width):
+def header_text(header, col_width, sort_descending=None):
+    """Header label, with the sort arrow appended when it is the sort column.
+
+    Narrow columns give up their last character to the arrow rather than
+    hiding it.
+    """
+    if sort_descending is None:
+        return header[:col_width]
+    arrow = "▼" if sort_descending else "▲"
+    if len(header) + 1 <= col_width:
+        return header + arrow
+    return header[: max(0, col_width - 1)] + arrow
+
+
+def draw_header(
+    stdscr, headers, start_row, col_widths, available_width,
+    sort_column=None, sort_descending=False
+):
+    """Draw the two rules and the header row; return (row, spans).
+
+    ``spans`` is ``(header, row, start_x, end_x)`` per column, in window
+    coordinates, for click hit-testing (``end_x`` exclusive).
+    """
     height, _ = stdscr.getmaxyx()
     if start_row + 2 >= height:
         raise curses.error
@@ -161,19 +183,24 @@ def draw_header(stdscr, headers, start_row, col_widths, available_width):
     start_row += 1
     clear_row(stdscr, start_row, available_width)
 
+    spans = []
     x = 0
     for header in headers:
         col_width = col_widths[header]
         if x + col_width > available_width:
             raise curses.error
-        text = header[:col_width]
+        text = header_text(
+            header, col_width,
+            sort_descending if header == sort_column else None
+        )
         stdscr.addstr(
             start_row, x, text, curses.color_pair(PAIR_HEADER) | curses.A_BOLD
         )
+        spans.append((header, start_row, x, x + col_width))
         x += col_width + 1
 
     draw_separator_line(stdscr, start_row + 1, available_width)
-    return start_row
+    return start_row, spans
 
 
 def format_gpu_util(util, pending=False):
@@ -237,17 +264,22 @@ def draw_job_list(
     selected_job,
     expanded_job_names=None,
     node_states=None,
-    columns=None
+    columns=None,
+    sort_column=None,
+    sort_descending=False
 ):
     """Draw the list of jobs.
 
     ``columns`` selects which table columns are shown (subset of
     ``ALL_COLUMNS``); ``None`` or an empty selection shows all of them.
+    ``sort_column`` marks that header with an ascending/descending arrow.
 
-    Returns ``(name_col_width, spans)`` for mouse hit-testing: ``spans`` is a
-    list of ``(job_name, first_row, last_row)`` in window coordinates, one per
-    drawn job, and ``name_col_width`` is the width of the Job Name column
-    (which starts at x=0). ``name_col_width`` is 0 when Job Name is hidden.
+    Returns ``(name_col_width, spans, header_spans)`` for mouse hit-testing:
+    ``spans`` is a list of ``(job_name, first_row, last_row)`` in window
+    coordinates, one per drawn job; ``header_spans`` is
+    ``(header, row, start_x, end_x)`` per column header; and
+    ``name_col_width`` is the width of the Job Name column (which starts at
+    x=0), 0 when Job Name is hidden.
     """
     height, width = stdscr.getmaxyx()
     current_row = 0
@@ -330,17 +362,19 @@ def draw_job_list(
         col_widths["Description"] = max(12, remaining_width)
 
     spans = []
+    header_spans = []
     if not table_fits(available_width, height, headers, col_widths):
         draw_terminal_too_small(stdscr)
-        return job_name_width, spans
+        return job_name_width, spans, header_spans
 
     try:
-        current_row = draw_header(
-            stdscr, headers, current_row, col_widths, available_width
+        current_row, header_spans = draw_header(
+            stdscr, headers, current_row, col_widths, available_width,
+            sort_column, sort_descending
         )
     except curses.error:
         draw_terminal_too_small(stdscr)
-        return job_name_width, spans
+        return job_name_width, spans, []
 
     # Calculate how many rows each job might need (for wrapping)
 
@@ -390,7 +424,7 @@ def draw_job_list(
     current_row = current_row + 2
 
     if len(job_display_data) == 0:
-        return job_name_width, spans
+        return job_name_width, spans, header_spans
 
     required_lines = (
         job_display_data[selected_job][1]
@@ -509,4 +543,4 @@ def draw_job_list(
             )
             current_row += total_lines + 1
 
-    return job_name_width, spans
+    return job_name_width, spans, header_spans

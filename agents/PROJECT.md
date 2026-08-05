@@ -12,8 +12,9 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
 - **Click to copy job names** — Left-clicking a **Job Name** cell copies the full job name to the local clipboard via the terminal's OSC 52 escape, so it works over SSH (inside tmux it requires `set -g set-clipboard on`); a transient footer notice confirms the copy.
-- **Clickable tabs, hints & menus** — Left-clicking a bottom-panel tab switches to it (on every view that shows the panel). Clicking an actionable footer hint (jobs: *Tab filters*, */ search*, *S sort*, *C columns*; Nodes/Jupyter: *Tab/f filters*, */ search*, *r refresh*) triggers the same action as its key. Modal menu items activate on click: items in the filter/sort/columns modals toggle, single-select pickers (workspace/allocation/queue) choose the clicked item, the job action menu, its stop/restart confirmations, the Jupyter pause/resume menu, and the Settings fields all behave as if Enter were pressed on the clicked row.
-- **Configurable job sorting** — Press `S` to open a modal with two single-select sections: **Sort by** (one entry per *visible* table column, see below) and **Direction** (Ascending/Descending). The job list re-sorts live while the menu is open, and the choice is persisted to `config.toml` (`sort_column`, `sort_descending`); the default is Created descending (newest first). Sorting by a column that was later hidden keeps working; it just isn't listed in the modal.
+- **Clickable tabs, hints, headers & menus** — Left-clicking a bottom-panel tab switches to it (on every view that shows the panel). Clicking an actionable footer hint (jobs: *Tab filters*, */ search*, *S sort*, *C columns*; Nodes/Jupyter: *Tab/f filters*, */ search*, *r refresh*) triggers the same action as its key. Modal menu items activate on click: items in the filter/sort/columns modals toggle, single-select pickers (workspace/allocation/queue) choose the clicked item, the job action menu, its stop/restart confirmations, the Jupyter pause/resume menu, and the Settings fields all behave as if Enter were pressed on the clicked row.
+- **Configurable job sorting** — Press `S` to open a modal with two single-select sections: **Sort by** (**None** plus one entry per *visible* table column, see below) and **Direction** (Ascending/Descending). The job list re-sorts live while the menu is open, and the choice is persisted to `config.toml` (`sort_column`, `sort_descending`); the default is Created descending (newest first). Sorting by a column that was later hidden keeps working; it just isn't listed in the modal. **None** (stored as an empty `sort_column`) turns sorting off, leaving jobs in the order the API returned them.
+- **Click a column header to sort** — Left-clicking a job-table column header sorts by it ascending, the next click switches to descending, and the third turns sorting off again (`cycle_sort` in `job_filters.py`). The active sort column carries a ▲/▼ arrow in its header (a tight column such as **GPUs** gives up its last character for it), and each click is persisted like the `S` modal's choice.
 - **Configurable columns** — Press `C` to open a modal multi-select of the job-table columns (`ALL_COLUMNS` in `ui/job_list.py`). The table re-renders live while the menu is open; the choice is persisted to `config.toml` (`columns`, canonical order) and limits the variants in the `S` sort menu. An empty selection is ignored so at least one column always stays visible; hiding **Job Name** disables click-to-copy.
 - **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation and physical occupancy of the configured queue. Shared GPUs are marked as reclaimable.
 - **Queue view (`2` / `Q`)** — Scrollable free-nodes report for the configured `queue_name`: allocation name, queue, node count, GPUs available (counting `shared`-queue GPUs as free since they're pre-empted when the owner needs the node), and per-node detail grouped by occupancy (fully-free nodes, then `1/8`…`8/8`), listing each node with the queue's own tasks (and own `shared` tasks), with the job description shown after each known task name. The node data is requested **once**, when the tab is opened. Scroll with ↑↓/wheel, PgUp/PgDn, Home/End.
@@ -49,7 +50,7 @@ mtop/
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor): view state, key/mouse dispatch, modals, tab routing, startup prompts
     ├── job_state.py        # JobState: everything fetched from the API (jobs, allocation name, GPU numbers, per-job nodes) + one refresh() round; no curses
-    ├── job_filters.py      # Pure job filter/search/sort helpers + SORT_KEYS (no curses, no network)
+    ├── job_filters.py      # Pure job filter/search/sort helpers + SORT_KEYS and the header-click sort cycle (no curses, no network)
     ├── clipboard.py        # OSC 52 clipboard copy (click-to-copy)
     ├── config.py           # Loads creds.toml (with per-key environment fallbacks) and config.toml (creates empty templates if absent) into a Config singleton
     ├── ssh.py              # Direct SSH to job nodes: host derived from job name, per-namespace key from ssh_dir/workspace_ns
@@ -69,7 +70,7 @@ mtop/
         ├── constants.py    # Named color pairs, key codes (Esc/Ctrl+C/Enter), poll timeout
         ├── draw_utils.py   # safe_addstr (clipping, never raises), draw_screen_header (the shared two-row title+rule), restore_poll_mode
         ├── main_screen.py  # Jobs view rendering (MainScreen): header + typing animation, GPU bars, job window, footer, click hit-testing; drawn from a ``MainFrame`` snapshot
-        ├── job_list.py     # Renders the scrollable job table; returns row spans for click hit-testing
+        ├── job_list.py     # Renders the scrollable job table (sort arrow in the header); returns row and header spans for click hit-testing
         ├── mouse.py        # Mouse wheel + click helpers (incl. screen→window coord translation)
         ├── action_menu.py  # Per-job action menu and stop confirmation (both clickable)
         ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio); also reused (all-radio) for the `S` sort menu and (all-checkbox) for the `C` columns menu; items toggle on click
@@ -97,7 +98,8 @@ mtop/
 | Enter | Open action menu for selected job |
 | `N` | Independently expand/collapse assigned nodes below selected jobs |
 | Tab | Open filter menu (statuses & queues multi-select; allocation single-select) |
-| `S` | Open sort menu (column single-select among visible columns; ascending/descending) — persisted to config |
+| Left click on a column header | Sort by that column: ascending → descending → off — persisted to config |
+| `S` | Open sort menu (column single-select among visible columns, plus None; ascending/descending) — persisted to config |
 | `C` | Open columns menu (multi-select of visible table columns) — persisted to config |
 | `/` | Search / filter |
 | `1`–`6` | Switch to the tab with that number (numbers adapt to enabled tabs; defaults: `1` Jobs, `2`/`Q` Queue, `3` Jupyter, `4` Nodes, `5` Tags, `6` Settings) |
