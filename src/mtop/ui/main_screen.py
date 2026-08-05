@@ -165,11 +165,10 @@ class MainScreen:
 
     def _paint_header_line(self):
         """Repaint just the header row (row 0). Caller must hold screen_lock."""
-        _, width = self.stdscr.getmaxyx()
         self.stdscr.move(0, 0)
         self.stdscr.clrtoeol()
-        self.stdscr.addstr(
-            0, 0, self._revealed_header()[: width - 1],
+        safe_addstr(
+            self.stdscr, 0, 0, self._revealed_header(),
             curses.color_pair(PAIR_HEADER) | curses.A_BOLD
         )
         self.stdscr.noutrefresh()
