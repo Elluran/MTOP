@@ -43,6 +43,7 @@ mtop/
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
+    ├── job_filters.py      # Pure job filter/search/sort helpers + SORT_KEYS (no curses, no network)
     ├── clipboard.py        # OSC 52 clipboard copy (click-to-copy)
     ├── config.py           # Loads creds.toml and config.toml (creates empty templates if absent) into a Config singleton
     ├── ssh.py              # Direct SSH to job nodes: host derived from job name, per-namespace key from ssh_dir/workspace_ns

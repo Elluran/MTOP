@@ -1,9 +1,9 @@
-"""Characterization tests for JobMonitor's filter/sort pipeline.
+"""Characterization tests for the Jobs-view filter/sort pipeline.
 
 Pin the exact behavior of the filter_by_status -> filter_by_queue ->
-apply_filter -> sort_jobs -> clamp pipeline (as composed in ``run()``),
-so the Phase-2 extraction of that pipeline into a single method can be
-proven behavior-preserving.
+apply_search -> sort_jobs -> clamp pipeline: the pure helpers in
+``mtop.job_filters`` directly, and their composition in
+``JobMonitor._visible_jobs``.
 """
 
 import unittest
@@ -12,6 +12,9 @@ from unittest import mock
 from helpers import make_stdscr
 
 import mtop.curses_app as app_mod
+from mtop import job_filters as jf
+
+STATUS_OPTIONS = ["Running", "Pending", "InQueue", "Failed"]
 
 
 def _job(name, status="Running", desc="desc", queue="q1", gpus=1, created="2026-07-01"):
@@ -26,32 +29,10 @@ def _job(name, status="Running", desc="desc", queue="q1", gpus=1, created="2026-
     }
 
 
-def _make_monitor():
-    with mock.patch.object(app_mod, "setup_colors"), mock.patch.object(
-        app_mod.curses, "newwin"
-    ):
-        return app_mod.JobMonitor(make_stdscr())
-
-
-class PipelineFixture(unittest.TestCase):
-    """A monitor instance plus the extracted filter/sort/clamp pipeline."""
-
-    def setUp(self):
-        self.monitor = _make_monitor()
-
-    def pipeline(self, jobs):
-        m = self.monitor
-        m.all_jobs_data = jobs
-        return m._visible_jobs()
-
-
-class ApplyFilterTest(unittest.TestCase):
-    def setUp(self):
-        self.monitor = _make_monitor()
-
+class ApplySearchTest(unittest.TestCase):
     def test_empty_query_returns_all(self):
         jobs = [_job("a"), _job("b")]
-        self.assertEqual(self.monitor.apply_filter(jobs, ""), jobs)
+        self.assertEqual(jf.apply_search(jobs, ""), jobs)
 
     def test_matches_name_desc_status_instance_queue(self):
         jobs = [
@@ -61,46 +42,43 @@ class ApplyFilterTest(unittest.TestCase):
             _job("delta", queue="alphaq"),
         ]
         self.assertEqual(
-            [j["job_name"] for j in self.monitor.apply_filter(jobs, "alpha")],
+            [j["job_name"] for j in jf.apply_search(jobs, "alpha")],
             ["alpha-train", "beta", "delta"],
         )
         self.assertEqual(
-            [j["job_name"] for j in self.monitor.apply_filter(jobs, "failed")],
+            [j["job_name"] for j in jf.apply_search(jobs, "failed")],
             ["gamma"],
         )
         self.assertEqual(
-            [j["job_name"] for j in self.monitor.apply_filter(jobs, "H100")],
+            [j["job_name"] for j in jf.apply_search(jobs, "H100")],
             ["alpha-train", "beta", "gamma", "delta"],
         )
 
     def test_display_status_takes_precedence_over_status(self):
         job = _job("a", status="Pending")
         job["display_status"] = "Starting"
-        self.assertEqual(self.monitor.apply_filter([job], "starting"), [job])
-        self.assertEqual(self.monitor.apply_filter([job], "pending"), [])
+        self.assertEqual(jf.apply_search([job], "starting"), [job])
+        self.assertEqual(jf.apply_search([job], "pending"), [])
 
 
 class FilterByStatusTest(unittest.TestCase):
-    def setUp(self):
-        self.monitor = _make_monitor()
+    def filter(self, jobs, selected):
+        return jf.filter_by_status(jobs, selected, STATUS_OPTIONS)
 
     def test_all_statuses_selected_returns_all(self):
         jobs = [_job("a", status="Failed")]
-        self.assertEqual(
-            self.monitor.filter_by_status(jobs, set(self.monitor.status_options)),
-            jobs,
-        )
+        self.assertEqual(self.filter(jobs, set(STATUS_OPTIONS)), jobs)
 
     def test_subset_filters(self):
         jobs = [_job("a"), _job("b", status="Failed")]
-        result = self.monitor.filter_by_status(jobs, {"Running"})
+        result = self.filter(jobs, {"Running"})
         self.assertEqual([j["job_name"] for j in result], ["a"])
 
     def test_display_status_is_used_when_present(self):
         job = _job("a", status="Pending")
         job["display_status"] = "Starting"
-        self.assertEqual(self.monitor.filter_by_status([job], {"Pending"}), [])
-        self.assertEqual(self.monitor.filter_by_status([job], {"Starting"}), [job])
+        self.assertEqual(self.filter([job], {"Pending"}), [])
+        self.assertEqual(self.filter([job], {"Starting"}), [job])
 
     def test_inqueue_matches_pending_jobs_marked_in_queue(self):
         queued = _job("a", status="Pending")
@@ -108,56 +86,105 @@ class FilterByStatusTest(unittest.TestCase):
         waiting = _job("b", status="Pending")
         running = _job("c", status="Running")
         running["in_queue"] = True
-        result = self.monitor.filter_by_status(
-            [queued, waiting, running], {"InQueue"}
-        )
+        result = self.filter([queued, waiting, running], {"InQueue"})
         self.assertEqual([j["job_name"] for j in result], ["a"])
 
 
 class FilterByQueueTest(unittest.TestCase):
-    def setUp(self):
-        self.monitor = _make_monitor()
-
     def test_no_hidden_queues_returns_all(self):
         jobs = [_job("a", queue="q1"), _job("b", queue="q2")]
-        self.monitor.hidden_queues = set()
-        self.assertEqual(self.monitor.filter_by_queue(jobs), jobs)
+        self.assertEqual(jf.filter_by_queue(jobs, set()), jobs)
 
     def test_hidden_queues_are_removed(self):
         jobs = [_job("a", queue="q1"), _job("b", queue="q2")]
-        self.monitor.hidden_queues = {"q2"}
-        result = self.monitor.filter_by_queue(jobs)
+        result = jf.filter_by_queue(jobs, {"q2"})
         self.assertEqual([j["job_name"] for j in result], ["a"])
 
 
 class SortJobsTest(unittest.TestCase):
-    def setUp(self):
-        self.monitor = _make_monitor()
-
     def test_sort_by_name_ascending(self):
-        self.monitor.sort_column = "Job Name"
-        self.monitor.sort_descending = False
         jobs = [_job("b"), _job("a"), _job("c")]
-        result = self.monitor.sort_jobs(jobs)
+        result = jf.sort_jobs(jobs, "Job Name", False)
         self.assertEqual([j["job_name"] for j in result], ["a", "b", "c"])
 
     def test_sort_by_gpus_descending_with_name_tiebreak(self):
-        self.monitor.sort_column = "GPUs"
-        self.monitor.sort_descending = True
         jobs = [_job("b", gpus=4), _job("a", gpus=4), _job("c", gpus=8)]
-        result = self.monitor.sort_jobs(jobs)
+        result = jf.sort_jobs(jobs, "GPUs", True)
         # Name tiebreak is reversed along with the primary key.
         self.assertEqual([j["job_name"] for j in result], ["c", "b", "a"])
 
     def test_unknown_column_falls_back_to_created(self):
-        self.monitor.sort_column = "Nope"
-        self.monitor.sort_descending = False
         jobs = [_job("a", created="2026-07-02"), _job("b", created="2026-07-01")]
-        result = self.monitor.sort_jobs(jobs)
+        result = jf.sort_jobs(jobs, "Nope", False)
         self.assertEqual([j["job_name"] for j in result], ["b", "a"])
 
 
-class ComposedPipelineTest(PipelineFixture):
+class ResolveSortTest(unittest.TestCase):
+    def test_known_column_and_direction_kept(self):
+        self.assertEqual(jf.resolve_sort("GPUs", False), ("GPUs", False))
+
+    def test_unknown_column_and_missing_direction_default(self):
+        self.assertEqual(
+            jf.resolve_sort("Nope", None),
+            (jf.DEFAULT_SORT_COLUMN, jf.DEFAULT_SORT_DESCENDING),
+        )
+
+
+class SelectedStatusesTest(unittest.TestCase):
+    def test_empty_or_unknown_saved_selection_defaults_to_all(self):
+        self.assertEqual(
+            jf.resolve_selected_statuses(None, STATUS_OPTIONS), set(STATUS_OPTIONS)
+        )
+        self.assertEqual(
+            jf.resolve_selected_statuses(["Bogus"], STATUS_OPTIONS),
+            set(STATUS_OPTIONS),
+        )
+
+    def test_saved_selection_is_intersected_with_options(self):
+        self.assertEqual(
+            jf.resolve_selected_statuses(["Failed", "Bogus"], STATUS_OPTIONS),
+            {"Failed"},
+        )
+
+    def test_ordered_statuses_follows_options_order(self):
+        self.assertEqual(
+            jf.ordered_statuses(STATUS_OPTIONS, {"Failed", "Running"}),
+            ["Running", "Failed"],
+        )
+
+    def test_all_statuses_selected(self):
+        self.assertTrue(jf.all_statuses_selected(STATUS_OPTIONS, set(STATUS_OPTIONS)))
+        self.assertFalse(jf.all_statuses_selected(STATUS_OPTIONS, {"Running"}))
+
+
+class KnownQueuesTest(unittest.TestCase):
+    def test_new_queues_appended_in_discovery_order(self):
+        jobs = [_job("a", queue="q2"), _job("b", queue="q3"), _job("c", queue="q2")]
+        self.assertEqual(jf.known_queues_from(["q1"], jobs), ["q1", "q2", "q3"])
+
+    def test_missing_queue_names_ignored_and_input_not_mutated(self):
+        known = ["q1"]
+        jobs = [{"job_name": "a"}, _job("b", queue="")]
+        self.assertEqual(jf.known_queues_from(known, jobs), ["q1"])
+        self.assertEqual(known, ["q1"])
+
+    def test_visible_queues_drops_hidden(self):
+        self.assertEqual(jf.visible_queues(["q1", "q2"], {"q2"}), ["q1"])
+
+
+class ComposedPipelineTest(unittest.TestCase):
+    """The monitor still composes the helpers in the documented order."""
+
+    def setUp(self):
+        with mock.patch.object(app_mod, "setup_colors"), mock.patch.object(
+            app_mod.curses, "newwin"
+        ):
+            self.monitor = app_mod.JobMonitor(make_stdscr())
+
+    def pipeline(self, jobs):
+        self.monitor.all_jobs_data = jobs
+        return self.monitor._visible_jobs()
+
     def test_full_pipeline_order_and_clamp(self):
         m = self.monitor
         jobs = [

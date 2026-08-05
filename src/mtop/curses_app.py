@@ -24,6 +24,19 @@ from mtop.cloud.monitoring import (
     is_gpu_util_loading,
     reset_monitoring_cache,
 )
+from mtop.job_filters import (
+    SORT_KEYS,
+    all_statuses_selected,
+    apply_search,
+    filter_by_queue,
+    filter_by_status,
+    known_queues_from,
+    ordered_statuses,
+    resolve_selected_statuses,
+    resolve_sort,
+    sort_jobs,
+    visible_queues,
+)
 from mtop.ui.action_menu import show_action_menu
 from mtop.ui.constants import (
     KEY_CTRL_C,
@@ -61,47 +74,6 @@ from .config import CREDS_MISSING_MSG
 from .config import config as cfg
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
-
-# Rank used to sort the compact priority column meaningfully (H < M < L).
-PRIORITY_RANK = {
-    "high": 0,
-    "medium": 1,
-    "shared-medium": 1,
-    "low": 2,
-    "shared-low": 2,
-}
-
-
-def _duration_seconds(value):
-    """Parse a duration string like ``"1234s"`` into seconds for sorting."""
-    try:
-        return int(str(value).rstrip("s"))
-    except (TypeError, ValueError):
-        return 0
-
-
-# Sort keys for the "S" sort modal, one per job-table column.
-SORT_KEYS = {
-    "Job Name": lambda job: str(job.get("job_name") or "").lower(),
-    "Status": lambda job: str(
-        job.get("display_status", job.get("status") or "")
-    ).lower(),
-    "P": lambda job: PRIORITY_RANK.get(
-        (job.get("priority_class") or "").lower(), len(PRIORITY_RANK)
-    ),
-    "Description": lambda job: str(job.get("job_desc") or "").lower(),
-    "Queue": lambda job: str(job.get("queue_name") or "").lower(),
-    "Created": lambda job: str(job.get("created_dt") or ""),
-    "GPUs": lambda job: int(job.get("gpu_count") or 0),
-    "Utlz": lambda job: (
-        -1.0 if job.get("gpu_util") is None else float(job.get("gpu_util"))
-    ),
-    "Instance Type": lambda job: str(job.get("instance_type") or "").lower(),
-    "Duration": lambda job: _duration_seconds(job.get("duration")),
-}
-
-DEFAULT_SORT_COLUMN = "Created"
-DEFAULT_SORT_DESCENDING = True
 
 # Footer hint actions mapped to the keypress that triggers them, so a mouse
 # click on a hint can be dispatched through the normal key handling.
@@ -142,7 +114,9 @@ class JobMonitor:
         setup_colors()
         self.search_query = ""
         self.status_options = [s for s in JOB_STATUSES if s != "ALL"]
-        self.selected_statuses = self.load_selected_statuses()
+        self.selected_statuses = resolve_selected_statuses(
+            getattr(cfg, "statuses", None), self.status_options
+        )
         # Queues are discovered from live job data; we persist the queues the
         # user has hidden so new queues are shown by default.
         self.hidden_queues = set(getattr(cfg, "hidden_queues", None) or [])
@@ -158,13 +132,8 @@ class JobMonitor:
         self.job_nodes_lock = threading.Lock()
         # Sort column/direction persisted from the "S" sort modal; defaults to
         # Created descending (newest jobs first).
-        sort_column = getattr(cfg, "sort_column", None)
-        self.sort_column = (
-            sort_column if sort_column in SORT_KEYS else DEFAULT_SORT_COLUMN
-        )
-        sort_descending = getattr(cfg, "sort_descending", None)
-        self.sort_descending = (
-            DEFAULT_SORT_DESCENDING if sort_descending is None else sort_descending
+        self.sort_column, self.sort_descending = resolve_sort(
+            getattr(cfg, "sort_column", None), getattr(cfg, "sort_descending", None)
         )
         # Visible job-table columns persisted from the "C" columns modal;
         # defaults to all columns. Also limits the "S" sort menu variants.
@@ -208,62 +177,16 @@ class JobMonitor:
         self.jobs_window.mvwin(7 if self.height > 8 else 0, 0)
         self.jobs_window.erase()
 
-    def apply_filter(self, jobs, query):
-        """Filter jobs based on search query."""
-        if not query:
-            return jobs
-
-        query = query.lower()
-        filtered = []
-        for job in jobs:
-            # Check relevant fields
-            name = str(job.get("job_name", "")).lower()
-            desc = str(job.get("job_desc", "")).lower()
-            status = str(job.get("display_status", job.get("status", ""))).lower()
-            instance = str(job.get("instance_type", "")).lower()
-            queue = str(job.get("queue_name", "")).lower()
-
-            if (
-                query in name
-                or query in desc
-                or query in status
-                or query in instance
-                or query in queue
-            ):
-                filtered.append(job)
-        return filtered
-
-    def load_selected_statuses(self):
-        """Load persisted status filter from config, defaulting to all."""
-        saved = getattr(cfg, "statuses", None)
-        if saved:
-            selected = {s for s in saved if s in self.status_options}
-            if selected:
-                return selected
-        return set(self.status_options)
-
     def ordered_statuses(self):
         """Selected statuses in the canonical JOB_STATUSES order."""
-        return [s for s in self.status_options if s in self.selected_statuses]
-
-    def all_statuses_selected(self):
-        return set(self.status_options).issubset(self.selected_statuses)
-
-    def update_known_queues(self, jobs):
-        """Track queue names seen in job data, preserving discovery order."""
-        seen = set(self.known_queues)
-        for job in jobs:
-            queue = job.get("queue_name")
-            if queue and queue not in seen:
-                seen.add(queue)
-                self.known_queues.append(queue)
+        return ordered_statuses(self.status_options, self.selected_statuses)
 
     def visible_queues(self):
-        return [q for q in self.known_queues if q not in self.hidden_queues]
+        return visible_queues(self.known_queues, self.hidden_queues)
 
     def filter_label(self):
         parts = []
-        if self.all_statuses_selected():
+        if all_statuses_selected(self.status_options, self.selected_statuses):
             parts.append("ALL")
         elif not self.selected_statuses:
             parts.append("NONE")
@@ -273,28 +196,6 @@ class JobMonitor:
             parts.append("queues:" + ",".join(self.visible_queues()))
         return " ".join(parts)
 
-    def filter_by_status(self, jobs, selected_statuses):
-        if set(self.status_options).issubset(selected_statuses):
-            return jobs
-        return [
-            job
-            for job in jobs
-            if (
-                job.get("display_status", job.get("status"))
-                in selected_statuses
-                or (
-                    "InQueue" in selected_statuses
-                    and job.get("in_queue", False)
-                    and job.get("display_status", job.get("status")) == "Pending"
-                )
-            )
-        ]
-
-    def filter_by_queue(self, jobs):
-        if not self.hidden_queues:
-            return jobs
-        return [job for job in jobs if job.get("queue_name") not in self.hidden_queues]
-
     def _visible_jobs(self, query=None):
         """Run the status/queue/search filters over all_jobs_data, sort the
         result into jobs_data, and clamp the selection into range.
@@ -302,10 +203,12 @@ class JobMonitor:
         ``query`` overrides the committed search query (the search prompt
         live-filters with its tentative input).
         """
-        visible = self.filter_by_status(self.all_jobs_data, self.selected_statuses)
-        visible = self.filter_by_queue(visible)
+        visible = filter_by_status(
+            self.all_jobs_data, self.selected_statuses, self.status_options
+        )
+        visible = filter_by_queue(visible, self.hidden_queues)
         self.jobs_data = self.sort_jobs(
-            self.apply_filter(visible, self.search_query if query is None else query)
+            apply_search(visible, self.search_query if query is None else query)
         )
         self.selected_job = min(self.selected_job, max(0, len(self.jobs_data) - 1))
         return self.jobs_data
@@ -454,12 +357,7 @@ class JobMonitor:
             self.allocation_name = ctx.allocation_name
 
     def sort_jobs(self, jobs):
-        key_fn = SORT_KEYS.get(self.sort_column, SORT_KEYS[DEFAULT_SORT_COLUMN])
-        return sorted(
-            jobs,
-            key=lambda job: (key_fn(job), str(job.get("job_name") or "").lower()),
-            reverse=self.sort_descending
-        )
+        return sort_jobs(jobs, self.sort_column, self.sort_descending)
 
     def open_sort_menu(self):
         """Open the sort modal: column (radio) + direction (radio), persisted.
@@ -1009,7 +907,9 @@ class JobMonitor:
                 logging.warning("monitoring refresh failed: %s", exc)
             enrich_job_priorities(self.all_jobs_data)
             apply_display_status(self.all_jobs_data)
-            self.update_known_queues(self.all_jobs_data)
+            self.known_queues = known_queues_from(
+                self.known_queues, self.all_jobs_data
+            )
             self._visible_jobs()
 
             if self.allocation_name is None:
