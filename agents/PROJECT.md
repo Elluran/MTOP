@@ -42,7 +42,8 @@ mtop/
 ├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns, enabled tabs, ignore_proxy (+ optional shared_queue, gpu_per_node, workspace_ns, ssh_dir)
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
-    ├── curses_app.py       # Main TUI loop (JobMonitor)
+    ├── curses_app.py       # Main TUI loop (JobMonitor): view state, key/mouse dispatch, modals, tab routing, drawing
+    ├── job_state.py        # JobState: everything fetched from the API (jobs, allocation name, GPU numbers, per-job nodes) + one refresh() round; no curses
     ├── job_filters.py      # Pure job filter/search/sort helpers + SORT_KEYS (no curses, no network)
     ├── clipboard.py        # OSC 52 clipboard copy (click-to-copy)
     ├── config.py           # Loads creds.toml and config.toml (creates empty templates if absent) into a Config singleton

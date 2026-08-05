@@ -25,10 +25,13 @@ OUT = os.environ.get(
 recorded = {"switch": [], "menus": [], "result": None}
 
 import mtop.curses_app as app_mod
+import mtop.job_state as state_mod
 from mtop.config import config as cfg
 
 # --- stub the cloud layer so nothing touches the network ---
-app_mod.list_jobs = lambda **kw: {
+# The fetching lives in mtop.job_state, so the function stubs go there; the
+# allocations/nodes stubs below patch the shared module objects themselves.
+state_mod.list_jobs = lambda **kw: {
     "jobs": [
         {
             "job_name": "demo-job-1",
@@ -42,10 +45,10 @@ app_mod.list_jobs = lambda **kw: {
         }
     ]
 }
-app_mod.get_job_gpu_utilization = lambda jobs: {}
-app_mod.is_gpu_util_loading = lambda: False
-app_mod.enrich_job_priorities = lambda jobs: None
-app_mod.apply_display_status = lambda jobs: None
+state_mod.get_job_gpu_utilization = lambda jobs: {}
+state_mod.is_gpu_util_loading = lambda: False
+state_mod.enrich_job_priorities = lambda jobs: None
+state_mod.apply_display_status = lambda jobs: None
 app_mod.allocations.list_allocations = lambda: [
     {"id": cfg.allocation_id, "name": "test-alloc"}
 ]

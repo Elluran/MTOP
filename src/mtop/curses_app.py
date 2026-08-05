@@ -10,33 +10,20 @@ import time
 
 from mtop.clipboard import copy_to_clipboard
 from mtop.cloud import allocations, nodes
-from mtop.cloud.jobs import (
-    JOB_STATUSES,
-    enrich_job_priorities,
-    get_job_nodes,
-    jobs_from_list_response,
-    list_jobs,
-    reset_priority_cache,
-)
-from mtop.cloud.monitoring import (
-    apply_display_status,
-    get_job_gpu_utilization,
-    is_gpu_util_loading,
-    reset_monitoring_cache,
-)
+from mtop.cloud.jobs import JOB_STATUSES
 from mtop.job_filters import (
     SORT_KEYS,
     all_statuses_selected,
     apply_search,
     filter_by_queue,
     filter_by_status,
-    known_queues_from,
     ordered_statuses,
     resolve_selected_statuses,
     resolve_sort,
     sort_jobs,
     visible_queues,
 )
+from mtop.job_state import JobState
 from mtop.ui.action_menu import show_action_menu
 from mtop.ui.constants import (
     KEY_CTRL_C,
@@ -68,7 +55,6 @@ from mtop.ui.tabs import (
 )
 from mtop.ui.tags_screen import show_tags_screen
 from mtop.ui.workspace_menu import WORKSPACES, show_workspace_menu
-from mtop.utils import reset_cached
 
 from .config import CREDS_MISSING_MSG
 from .config import config as cfg
@@ -120,16 +106,11 @@ class JobMonitor:
         # Queues are discovered from live job data; we persist the queues the
         # user has hidden so new queues are shown by default.
         self.hidden_queues = set(getattr(cfg, "hidden_queues", None) or [])
-        self.known_queues = []
-        # Resolved lazily from the allocations API (see current_allocation_name);
-        # shown on the GPU usage bar and selectable in the filter menu.
-        self.allocation_name = None
-        self.all_jobs_data = []
+        # Everything fetched from the API (jobs, allocation name, GPU numbers,
+        # per-job nodes) lives here; this class only filters and draws it.
+        self.state = JobState()
         self.jobs_data = []
-        self.jobs_error = None
         self.expanded_job_names = set()
-        self.job_nodes_cache = {}
-        self.job_nodes_lock = threading.Lock()
         # Sort column/direction persisted from the "S" sort modal; defaults to
         # Created descending (newest jobs first).
         self.sort_column, self.sort_descending = resolve_sort(
@@ -138,11 +119,6 @@ class JobMonitor:
         # Visible job-table columns persisted from the "C" columns modal;
         # defaults to all columns. Also limits the "S" sort menu variants.
         self.visible_columns = resolve_columns(getattr(cfg, "columns", None))
-        # Occupancy of the configured queue (cfg.queue_name) on its own nodes;
-        # refreshed from the rate-limited /nodes endpoint in the background.
-        self.queue_occupancy = None
-        self.gpu_total = 0
-        self.gpu_used = 0
         self.height, self.width = stdscr.getmaxyx()
         jobs_height = max(1, self.height - 8)
         jobs_y = 7 if self.height > 8 else 0
@@ -182,7 +158,7 @@ class JobMonitor:
         return ordered_statuses(self.status_options, self.selected_statuses)
 
     def visible_queues(self):
-        return visible_queues(self.known_queues, self.hidden_queues)
+        return visible_queues(self.state.known_queues, self.hidden_queues)
 
     def filter_label(self):
         parts = []
@@ -204,7 +180,7 @@ class JobMonitor:
         live-filters with its tentative input).
         """
         visible = filter_by_status(
-            self.all_jobs_data, self.selected_statuses, self.status_options
+            self.state.all_jobs_data, self.selected_statuses, self.status_options
         )
         visible = filter_by_queue(visible, self.hidden_queues)
         self.jobs_data = self.sort_jobs(
@@ -212,22 +188,6 @@ class JobMonitor:
         )
         self.selected_job = min(self.selected_job, max(0, len(self.jobs_data) - 1))
         return self.jobs_data
-
-    def current_allocation_name(self, block=False):
-        """Name of the configured allocation, or None if not yet resolved.
-
-        With ``block=True`` the allocations list is fetched synchronously so a
-        name is returned even before the background cache has warmed up.
-        """
-        allocs = (
-            allocations.fetch_allocations_blocking()
-            if block
-            else (allocations.list_allocations() or [])
-        )
-        for alloc in allocs:
-            if alloc.get("id") == cfg.allocation_id:
-                return alloc.get("name")
-        return None
 
     def open_filter_menu(self):
         """Open the status/queue/allocation filter modal and persist changes."""
@@ -244,7 +204,7 @@ class JobMonitor:
 
         sections = [
             ("Statuses", self.status_options),
-            ("Queues", self.known_queues),
+            ("Queues", self.state.known_queues),
             ("Allocation", alloc_names),
         ]
         selected = {(0, s) for s in self.selected_statuses}
@@ -258,7 +218,7 @@ class JobMonitor:
             }
             visible = {item for (section, item) in selection if section == 1}
             self.hidden_queues = {
-                queue for queue in self.known_queues if queue not in visible
+                queue for queue in self.state.known_queues if queue not in visible
             }
             self._visible_jobs()
             self.draw_main_screen(flush=False)
@@ -283,7 +243,7 @@ class JobMonitor:
         saved_scope = self._resolve_allocation_change(chosen) if chosen else None
         if saved_scope is not None:
             saved.update(saved_scope)
-            self.allocation_name = chosen_alloc
+            self.state.allocation_name = chosen_alloc
             self._reset_scope_caches()
 
         cfg.save(**saved)
@@ -322,21 +282,9 @@ class JobMonitor:
         return saved
 
     def _reset_scope_caches(self):
-        """Drop cached job/allocation/queue data after scope changes."""
-        reset_cached(list_jobs)
-        reset_cached(allocations.list_allocations)
-        allocations.reset_allocation_status_cache()
-        nodes.reset_queue_occupancy_cache()
-        reset_priority_cache()
-        reset_monitoring_cache()
-        self.all_jobs_data = []
-        self.gpu_total = 0
-        self.gpu_used = 0
-        self.queue_occupancy = None
-        self.known_queues = []
+        """Drop cached data and the view state that points into it."""
+        self.state.reset_scope_caches()
         self.expanded_job_names.clear()
-        with self.job_nodes_lock:
-            self.job_nodes_cache.clear()
 
     def open_settings_view(self):
         """Settings tab. Returns the next tab key or "quit".
@@ -345,16 +293,18 @@ class JobMonitor:
         read back from the context.
         """
         ctx = SettingsContext(
-            allocation_name=self.allocation_name,
+            allocation_name=self.state.allocation_name,
             resolve_allocation_change=self._resolve_allocation_change,
             reset_scope_caches=self._reset_scope_caches,
-            resolve_allocation_name=lambda: self.current_allocation_name(block=True),
+            resolve_allocation_name=lambda: self.state.current_allocation_name(
+                block=True
+            ),
             screen_lock=self.screen_lock,
         )
         try:
             return show_settings_screen(self.stdscr, ctx)
         finally:
-            self.allocation_name = ctx.allocation_name
+            self.state.allocation_name = ctx.allocation_name
 
     def sort_jobs(self, jobs):
         return sort_jobs(jobs, self.sort_column, self.sort_descending)
@@ -431,25 +381,21 @@ class JobMonitor:
         cfg.save(columns=list(self.visible_columns))
         restore_poll_mode(self.stdscr)
 
-    def _job_labels(self):
-        """Map job name -> description for workspace workloads (Nodes/Queue)."""
-        return {
-            job.get("job_name"): job.get("job_desc") or job.get("job_name")
-            for job in self.all_jobs_data
-            if job.get("job_name")
-        }
+    def _allowed_queues(self):
+        """Queues to scope a tab view to: the ones visible on the Jobs tab."""
+        allowed_queues = set(self.visible_queues())
+        if not self.state.known_queues and getattr(cfg, "queue_name", None):
+            allowed_queues.add(cfg.queue_name)
+        return allowed_queues
 
     def open_resource_view(self, mode):
         """Nodes/Jupyter tab. Returns the next tab key or "quit"."""
-        allowed_queues = set(self.visible_queues())
-        if not self.known_queues and getattr(cfg, "queue_name", None):
-            allowed_queues.add(cfg.queue_name)
         return show_resource_screen(
             self.stdscr,
             mode,
-            self.allocation_name,
-            allowed_queues,
-            self._job_labels()
+            self.state.allocation_name,
+            self._allowed_queues(),
+            self.state.job_labels()
         )
 
     def open_queue_view(self):
@@ -462,8 +408,8 @@ class JobMonitor:
             self.stdscr,
             getattr(cfg, "queue_name", None),
             shared_queue_name=getattr(cfg, "shared_queue", "shared"),
-            allocation_name=self.allocation_name,
-            job_labels=self._job_labels()
+            allocation_name=self.state.allocation_name,
+            job_labels=self.state.job_labels()
         )
 
     def open_tags_view(self):
@@ -472,13 +418,10 @@ class JobMonitor:
         The queue filter is initialized from the queues visible on the Jobs
         tab. Returns the next tab key or "quit".
         """
-        allowed_queues = set(self.visible_queues())
-        if not self.known_queues and getattr(cfg, "queue_name", None):
-            allowed_queues.add(cfg.queue_name)
         return show_tags_screen(
             self.stdscr,
-            self.allocation_name,
-            initial_queues=allowed_queues,
+            self.state.allocation_name,
+            initial_queues=self._allowed_queues(),
             header=self.header_prefix + self.header_suffix
         )
 
@@ -511,59 +454,7 @@ class JobMonitor:
             self.expanded_job_names.discard(job_name)
             return
         self.expanded_job_names.add(job_name)
-        self._schedule_job_nodes_fetch(job_name)
-
-    def _schedule_job_nodes_fetch(self, job_name):
-        """Fetch a job's nodes on a background thread (30s cache freshness)."""
-        now = time.time()
-        with self.job_nodes_lock:
-            cached = self.job_nodes_cache.get(job_name)
-            if cached and now - cached.get("updated_at", 0) < 30:
-                return
-            self.job_nodes_cache[job_name] = {
-                "loading": True,
-                "nodes": [],
-                "error": None,
-                "updated_at": 0,
-            }
-
-        def load():
-            try:
-                node_names = get_job_nodes(
-                    job_name,
-                    cfg.workspace_api_key,
-                    cfg.workspace_id
-                )
-                result = {
-                    "loading": False,
-                    "nodes": node_names,
-                    "error": None,
-                    "updated_at": time.time(),
-                }
-            except Exception as exc:
-                result = {
-                    "loading": False,
-                    "nodes": [],
-                    "error": str(exc),
-                    "updated_at": time.time(),
-                }
-            with self.job_nodes_lock:
-                self.job_nodes_cache[job_name] = result
-
-        threading.Thread(target=load, daemon=True).start()
-
-    def enrich_jobs_with_gpu_util(self, jobs, util_by_job):
-        if not util_by_job:
-            util_by_job = {}
-        loading = is_gpu_util_loading()
-        for job in jobs:
-            job_name = job.get("job_name")
-            job["gpu_util"] = util_by_job.get(job_name)
-            job["gpu_util_pending"] = (
-                loading
-                and job.get("status") == "Running"
-                and job_name not in util_by_job
-            )
+        self.state.schedule_job_nodes_fetch(job_name)
 
     def draw_header(self):
         """Draw the application header.
@@ -577,8 +468,8 @@ class JobMonitor:
         safe_addstr(self.stdscr, 0, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
         if height > 1:
             safe_addstr(self.stdscr, 1, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
-        if self.jobs_error and height > 6:
-            error_text = f"API error: {self.jobs_error} (cached data)"
+        if self.state.jobs_error and height > 6:
+            error_text = f"API error: {self.state.jobs_error} (cached data)"
             safe_addstr(self.stdscr, 6, 0, error_text[: max(0, width - 1)], curses.color_pair(PAIR_ERROR))
 
     def _paint_header_line(self):
@@ -708,17 +599,20 @@ class JobMonitor:
         height, width = self.stdscr.getmaxyx()
         if height < 7 or width < 20:
             return
-        alloc_label = self.allocation_name or "allocation"
+        alloc_label = self.state.allocation_name or "allocation"
         queue_name = getattr(cfg, "queue_name", None)
         queue_label = f"{queue_name} (queue)" if queue_name else None
-        occ = self.queue_occupancy if queue_label else None
+        occ = self.state.queue_occupancy if queue_label else None
 
         # Shared geometry so both rows align (start of bar and of usage text).
         labels = [alloc_label] + ([queue_label] if queue_label else [])
         label_w = max(len(label) for label in labels)
         usage_w = len("0 / 0 GPUs Used")
-        if self.gpu_total:
-            usage_w = max(usage_w, len(self._usage_text(self.gpu_used, self.gpu_total)))
+        if self.state.gpu_total:
+            usage_w = max(
+                usage_w,
+                len(self._usage_text(self.state.gpu_used, self.state.gpu_total))
+            )
         if occ:
             queue_usage = self._usage_text(occ["used"], occ["total"])
             breakdown = [
@@ -734,11 +628,11 @@ class JobMonitor:
         dots = "." * (int(time.time() * 1.2) % 4)
 
         # Allocation bar (row 3).
-        if self.gpu_total == 0:
+        if self.state.gpu_total == 0:
             self.stdscr.addstr(3, 1, ("Fetching gpus info" + dots)[: width - 2], curses.color_pair(PAIR_NORMAL))
         else:
             self._draw_gpu_bar(
-                3, alloc_label, label_w, self.gpu_used, self.gpu_total,
+                3, alloc_label, label_w, self.state.gpu_used, self.state.gpu_total,
                 bar_width, curses.color_pair(PAIR_SUCCESS)
             )
 
@@ -787,11 +681,7 @@ class JobMonitor:
             self.jobs_window.erase()
             self.draw_header()
             self.draw_gpu_usage()
-            with self.job_nodes_lock:
-                node_states = {
-                    job_name: dict(self.job_nodes_cache.get(job_name, {}))
-                    for job_name in self.expanded_job_names
-                }
+            node_states = self.state.nodes_states(self.expanded_job_names)
             self.job_name_col_width, self.job_row_spans = draw_job_list(
                 self.jobs_window,
                 self.jobs_data,
@@ -868,7 +758,7 @@ class JobMonitor:
         # Blocking here froze the whole UI on startup — the initial frame was
         # painted but no input was processed, so tabs could not be switched
         # until the (potentially slow) network fetches returned.
-        self.allocation_name = self.current_allocation_name(block=False)
+        self.state.allocation_name = self.state.current_allocation_name()
 
         try:
             self._main_loop()
@@ -881,60 +771,8 @@ class JobMonitor:
 
     def _main_loop(self):
         while True:
-            try:
-                response = list_jobs(
-                    api_key=cfg.workspace_api_key,
-                    workspace_id=cfg.workspace_id,
-                    region=cfg.region,
-                    allocation_name=self.allocation_name,
-                    status=[]
-                )
-            except Exception as exc:
-                response = None
-                self.jobs_error = str(exc)
-            if response is not None:
-                jobs, error = jobs_from_list_response(response)
-                if error:
-                    self.jobs_error = error
-                else:
-                    self.jobs_error = None
-                    self.all_jobs_data = jobs
-
-            try:
-                gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
-                self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)
-            except Exception as exc:
-                logging.warning("monitoring refresh failed: %s", exc)
-            enrich_job_priorities(self.all_jobs_data)
-            apply_display_status(self.all_jobs_data)
-            self.known_queues = known_queues_from(
-                self.known_queues, self.all_jobs_data
-            )
+            self.state.refresh()
             self._visible_jobs()
-
-            if self.allocation_name is None:
-                try:
-                    self.allocation_name = self.current_allocation_name(block=False)
-                except Exception as exc:
-                    self.jobs_error = str(exc)
-
-            try:
-                alloc_status = allocations.get_allocation_status()
-                gpu = (alloc_status or {}).get("gpu") or {}
-                if "all" in gpu and "current" in gpu:
-                    self.gpu_total = int(gpu["all"])
-                    self.gpu_used = int(gpu["current"])
-            except Exception as exc:
-                logging.warning("allocation status refresh failed: %s", exc)
-
-            if getattr(cfg, "queue_name", None):
-                try:
-                    occupancy = nodes.get_queue_occupancy()
-                    if occupancy is not None:
-                        self.queue_occupancy = occupancy
-                except Exception as exc:
-                    logging.warning("queue occupancy refresh failed: %s", exc)
-
             self.draw_main_screen()
 
             key = self.stdscr.getch()
@@ -978,11 +816,10 @@ class JobMonitor:
             elif key in (ord("\n"), curses.KEY_ENTER) and self.jobs_data:
                 job_name = self.jobs_data[self.selected_job].get("job_name")
                 if job_name:
-                    self._schedule_job_nodes_fetch(job_name)
+                    self.state.schedule_job_nodes_fetch(job_name)
 
                 def nodes_state(name=job_name):
-                    with self.job_nodes_lock:
-                        return dict(self.job_nodes_cache.get(name) or {})
+                    return self.state.nodes_state(name)
 
                 show_action_menu(
                     self.jobs_data,

@@ -182,7 +182,7 @@ class ComposedPipelineTest(unittest.TestCase):
             self.monitor = app_mod.JobMonitor(make_stdscr())
 
     def pipeline(self, jobs):
-        self.monitor.all_jobs_data = jobs
+        self.monitor.state.all_jobs_data = jobs
         return self.monitor._visible_jobs()
 
     def test_full_pipeline_order_and_clamp(self):
