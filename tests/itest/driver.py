@@ -39,6 +39,7 @@ state_mod.list_jobs = lambda **kw: {
             "job_desc": "demo",
             "created_dt": "2026-07-26 00:00:00",
             "gpu_count": 8,
+            "try_count": 3,
             "instance_type": "1xh100",
             "duration": "10s",
             "queue_name": cfg.queue_name,

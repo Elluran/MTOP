@@ -71,6 +71,7 @@ ALL_COLUMNS = [
     "Job Name",
     "Status",
     "P",
+    "Re",
     "Description",
     "Queue",
     "Created",
@@ -83,7 +84,9 @@ ALL_COLUMNS = [
 
 # Columns the gateway job list has no data for (see cloud/gateway.py); they
 # would render as an empty or "?" strip in gateway mode.
-GATEWAY_MISSING_COLUMNS = ("P", "Description", "Queue", "GPUs", "Utlz", "Instance Type")
+GATEWAY_MISSING_COLUMNS = (
+    "P", "Re", "Description", "Queue", "GPUs", "Utlz", "Instance Type"
+)
 
 
 def available_columns():
@@ -213,6 +216,20 @@ def format_gpu_util(util, pending=False):
     return f"{util:.0f}%"
 
 
+def format_try_count(value):
+    """The job's current attempt number for the ``Re`` column.
+
+    The API reports only how many attempts a job has had, never the retry
+    limit it was submitted with, so there is no "n of m" to show. ``?`` covers
+    jobs whose queue metadata has not arrived yet (the counter is joined from
+    ``/v2/queues/{id}/jobs``, like the priority).
+    """
+    try:
+        return str(int(value))
+    except (TypeError, ValueError):
+        return "?"
+
+
 def seconds_to_dhm(time_str):
     """
     Convert a time string in seconds format (e.g., "1234s") to "dd:hh:mm" format.
@@ -291,6 +308,7 @@ def draw_job_list(
         "Job Name": "job_name",
         "Status": "status",
         "P": "priority_class",
+        "Re": "try_count",
         "Queue": "queue_name",
         "Description": "job_desc",
         "Created": "created_dt",
@@ -309,6 +327,7 @@ def draw_job_list(
     status_width = len("Status")
     queue_width = len("Queue")
     priority_width = len("P")
+    retry_width = len("Re")
     for job in jobs_data:
         status_text = str(job.get("display_status", job.get("status", "")))
         status_width = max(status_width, len(status_text))
@@ -316,11 +335,13 @@ def draw_job_list(
         priority_width = max(
             priority_width, len(priority_symbol(job.get("priority_class")))
         )
+        retry_width = max(retry_width, len(format_try_count(job.get("try_count"))))
 
     # Fixed widths for columns that must not wrap (calculated from sample data)
     fixed_widths = {
         "Status": status_width,
         "P": priority_width + 1,  # extra free cell after the priority symbol
+        "Re": retry_width,
         "Queue": queue_width + 1,  # extra free cell after the queue name
         "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
         "Created": 19,  # Created - "2025-07-19 13:55:59" (UTC+3) needs 19
@@ -388,6 +409,8 @@ def draw_job_list(
                 text = priority_symbol(job.get("priority_class"))
             elif header == "Status":
                 text = str(job.get("display_status", job.get("status", "")))
+            elif header == "Re":
+                text = format_try_count(job.get("try_count"))
             elif header == "Utlz":
                 text = format_gpu_util(
                     job.get("gpu_util"), job.get("gpu_util_pending", False)
@@ -491,7 +514,7 @@ def draw_job_list(
                         if job_idx == selected_job
                         else curses.color_pair(PAIR_NORMAL) | curses.A_DIM
                     )
-                elif headers[col_idx] in ("GPUs", "Utlz"):
+                elif headers[col_idx] in ("GPUs", "Utlz", "Re"):
                     display_text = text.rjust(col_width)[:col_width]
                 elif headers[col_idx] == "Status":
                     color = get_status_color(

@@ -107,6 +107,7 @@ def _fetch_queue_priorities(queue_id):
             "priority": priority,
             "status": job.get("status"),
             "in_queue": job.get("name") in awaiting_names,
+            "try_count": job.get("try_count"),
         }
         for key in (job.get("id"), job.get("name")):
             if key:
@@ -157,6 +158,8 @@ def enrich_job_priorities(jobs, max_age=30):
             job["priority_class"] = priority
         elif "priority_class" not in job:
             job["priority_class"] = None
+        if value.get("try_count") is not None:
+            job["try_count"] = value["try_count"]
         if value.get("status"):
             job["queue_status"] = value["status"]
         if "in_queue" in value:

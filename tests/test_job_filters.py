@@ -17,7 +17,10 @@ from mtop import job_filters as jf
 STATUS_OPTIONS = ["Running", "Pending", "InQueue", "Failed"]
 
 
-def _job(name, status="Running", desc="desc", queue="q1", gpus=1, created="2026-07-01"):
+def _job(
+    name, status="Running", desc="desc", queue="q1", gpus=1,
+    created="2026-07-01", try_count=None,
+):
     return {
         "job_name": name,
         "status": status,
@@ -26,6 +29,7 @@ def _job(name, status="Running", desc="desc", queue="q1", gpus=1, created="2026-
         "gpu_count": gpus,
         "created_dt": created,
         "instance_type": "1xh100",
+        "try_count": try_count,
     }
 
 
@@ -112,6 +116,11 @@ class SortJobsTest(unittest.TestCase):
         result = jf.sort_jobs(jobs, "GPUs", True)
         # Name tiebreak is reversed along with the primary key.
         self.assertEqual([j["job_name"] for j in result], ["c", "b", "a"])
+
+    def test_sort_by_retries_puts_unknown_counts_first(self):
+        jobs = [_job("a", try_count=3), _job("b"), _job("c", try_count=10)]
+        result = jf.sort_jobs(jobs, "Re", False)
+        self.assertEqual([j["job_name"] for j in result], ["b", "a", "c"])
 
     def test_unknown_column_falls_back_to_created(self):
         jobs = [_job("a", created="2026-07-02"), _job("b", created="2026-07-01")]

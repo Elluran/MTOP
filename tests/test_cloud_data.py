@@ -48,6 +48,7 @@ class CloudDataTest(unittest.TestCase):
                         "priority": "high",
                         "status": "Pending",
                         "in_queue": True,
+                        "try_count": 4,
                     }
                 },
             )
@@ -56,6 +57,7 @@ class CloudDataTest(unittest.TestCase):
         self.assertEqual(rows[0]["priority_class"], "high")
         self.assertEqual(rows[0]["queue_status"], "Pending")
         self.assertTrue(rows[0]["in_queue"])
+        self.assertEqual(rows[0]["try_count"], 4)
         rows[0]["status"] = "Pending"
         reset_monitoring_cache()
         apply_display_status(rows)
@@ -103,6 +105,26 @@ class CloudDataTest(unittest.TestCase):
 
         metadata = _fetch_queue_priorities("queue-id")
         self.assertTrue(metadata["job-id"]["in_queue"])
+
+    @patch("mtop.cloud.jobs.get_token", return_value="token")
+    @patch("mtop.cloud.jobs.requests.get")
+    def test_try_count_joined_from_queue(self, request_get, _get_token):
+        queue_response = Mock()
+        queue_response.json.return_value = {
+            "jobs": [
+                {
+                    "id": "job-id",
+                    "name": "job-name",
+                    "status": "Running",
+                    "try_count": 6,
+                }
+            ]
+        }
+        request_get.side_effect = [queue_response]
+
+        metadata = _fetch_queue_priorities("queue-id")
+        self.assertEqual(metadata["job-id"]["try_count"], 6)
+        self.assertEqual(metadata["job-name"]["try_count"], 6)
 
     def test_node_helpers(self):
         self.assertEqual(gpu_of({"limits": {"gpu": "4"}}), 4)

@@ -1,9 +1,15 @@
 import unittest
+from unittest import mock
 
+from helpers import make_stdscr
+
+from mtop.ui import job_list
 from mtop.ui.job_list import (
     ALL_COLUMNS,
+    draw_job_list,
     format_created_dt,
     format_gpu_util,
+    format_try_count,
     header_text,
     node_tree_lines,
     priority_symbol,
@@ -90,6 +96,31 @@ class JobListTest(unittest.TestCase):
         self.assertEqual(format_gpu_util(100), "100%")
         self.assertEqual(format_gpu_util(None), "?")
         self.assertEqual(format_gpu_util(50, pending=True), "..")
+
+    def test_format_try_count(self):
+        self.assertEqual(format_try_count(1), "1")
+        self.assertEqual(format_try_count("38"), "38")
+        self.assertEqual(format_try_count(None), "?")
+        self.assertEqual(format_try_count("n/a"), "?")
+
+    def test_retry_column_width_follows_content(self):
+        def re_width(try_counts):
+            stdscr = make_stdscr(height=40, width=200)
+            jobs = [{"job_name": f"job-{i}", "try_count": t}
+                    for i, t in enumerate(try_counts)]
+            # No curses screen here, so color_pair() would raise.
+            with mock.patch.object(job_list.curses, "color_pair", return_value=0):
+                _, _, header_spans = draw_job_list(
+                    stdscr, jobs, 0, columns=["Re"]
+                )
+            header, _row, start_x, end_x = header_spans[0]
+            self.assertEqual(header, "Re")
+            return end_x - start_x
+
+        self.assertEqual(re_width([1, 2]), 2)  # never narrower than "Re"
+        self.assertEqual(re_width([1, 38]), 2)
+        self.assertEqual(re_width([1, 100]), 3)
+        self.assertEqual(re_width([None]), 2)
 
     def test_table_fits(self):
         headers = ["A", "B"]

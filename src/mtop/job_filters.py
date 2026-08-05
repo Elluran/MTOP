@@ -15,6 +15,14 @@ PRIORITY_RANK = {
 }
 
 
+def _try_count(value):
+    """Attempt number for sorting; unknown counts sort as ``-1``."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
 def _duration_seconds(value):
     """Parse a duration string like ``"1234s"`` into seconds for sorting."""
     try:
@@ -32,6 +40,8 @@ SORT_KEYS = {
     "P": lambda job: PRIORITY_RANK.get(
         (job.get("priority_class") or "").lower(), len(PRIORITY_RANK)
     ),
+    # Jobs whose attempt counter has not been joined yet sort below the rest.
+    "Re": lambda job: _try_count(job.get("try_count")),
     "Description": lambda job: str(job.get("job_desc") or "").lower(),
     "Queue": lambda job: str(job.get("queue_name") or "").lower(),
     "Created": lambda job: str(job.get("created_dt") or ""),
