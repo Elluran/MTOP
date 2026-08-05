@@ -61,6 +61,9 @@ class JobState:
         enrich_job_priorities(self.all_jobs_data)
         apply_display_status(self.all_jobs_data)
         self.known_queues = known_queues_from(self.known_queues, self.all_jobs_data)
+        if cfg.use_gateway:
+            # Allocations, GPU numbers and queue occupancy are public-API only.
+            return
         if self.allocation_name is None:
             try:
                 self.allocation_name = self.current_allocation_name()

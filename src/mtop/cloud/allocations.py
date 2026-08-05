@@ -3,7 +3,7 @@ import requests
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown, reset_cached
 
-from . import http
+from . import gateway, http
 from .auth import get_token
 
 
@@ -62,6 +62,8 @@ def list_allocations():
     ``project_id``, ...) on success, or ``None`` before the first fetch lands
     or on error.
     """
+    if gateway.in_use():
+        return None
     access_token = get_token()
     result = get_allocations(access_token, cfg.workspace_api_key, cfg.workspace_id)
     if isinstance(result, list):
@@ -75,6 +77,8 @@ def fetch_allocations_blocking():
     Used when a fresh list is needed right away (e.g. opening the filter menu)
     before the background cache has warmed up.
     """
+    if gateway.in_use():
+        return []
     allocs = list_allocations()
     if allocs is not None:
         return allocs
@@ -118,6 +122,8 @@ def get_allocation_status():
     Reads ``cfg.allocation_id`` and the workspace credentials from the global
     config. Returns the decoded status dict, or ``None`` on any error.
     """
+    if gateway.in_use():
+        return None
     access_token = get_token()
 
     url = f"https://api.ai.cloud.ru/public/v2/allocations/{cfg.allocation_id}/resources_status"

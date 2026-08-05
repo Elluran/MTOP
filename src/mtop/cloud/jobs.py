@@ -7,7 +7,7 @@ import requests
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown
 
-from . import http
+from . import gateway, http
 from .auth import get_token
 
 JOB_STATUSES = [
@@ -129,6 +129,9 @@ def _refresh_queue_priorities(queue_id, generation):
 
 
 def enrich_job_priorities(jobs, max_age=30):
+    if gateway.in_use():
+        # No queues in gateway mode, hence no priorities to join.
+        return
     now = time.time()
     queue_ids = {job.get("queue_id") for job in jobs if job.get("queue_id")}
     with _priority_lock:
@@ -169,6 +172,8 @@ def reset_priority_cache():
 
 
 def get_job_nodes(job_name, api_key=None, workspace_id=None):
+    if gateway.in_use():
+        return gateway.get_job_nodes(job_name)
     response = http.get(
         f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}/nodes",
         headers=_headers(api_key, workspace_id),
@@ -205,6 +210,11 @@ def list_jobs(
     Returns:
         dict: Dictionary containing jobs or error details.
     """
+    if gateway.in_use():
+        # The gateway filters by region only; allocation_name/status/paging
+        # have no equivalent there.
+        return gateway.list_jobs(region)
+
     access_token = get_token()
     url = "https://api.ai.cloud.ru/public/v2/jobs"
 
@@ -283,6 +293,9 @@ def delete_job(
     Returns:
         dict: Deletion confirmation or error information.
     """
+    if gateway.in_use():
+        return gateway.delete_job(job_name, region)
+
     url = f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}"
 
     access_token = get_token()
@@ -340,6 +353,9 @@ def restart_job(
     Returns:
         dict: Restart confirmation (includes new job_name) or error information.
     """
+    if gateway.in_use():
+        return gateway.restart_job(job_name)
+
     url = "https://api.ai.cloud.ru/public/v2/jobs/restart"
     access_token = get_token()
 

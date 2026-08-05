@@ -102,12 +102,32 @@ workspace_id = ""
 
 Далее надо получить ключи для workspace. Distiruted Train -> Обзор -> Воркспейсы -> Нажать на название воркспейса -> API Keys Distributed Train. x-workspace-id — это workspace_id, x-api-key — это workspace_api_key
 
+Внутри Jupyter Server в MLSpace `workspace_api_key` и `workspace_id` можно оставить пустыми: они берутся из переменных окружения, которые выставляет образ (`GWAPI_KEY` и `WORKSPACE_ID`/`MLS_NTB_WORKSPACE_ID`/третий сегмент `NB_PREFIX` — те же, что читает `client_lib`); значение из файла всегда приоритетнее. У `client_id`/`client_secret` аналогов в окружении нет, а публичное API без Bearer-токена запросы не принимает.
+
+### Gateway mode (без client_id/client_secret)
+
+Если `client_id`/`client_secret` не заданы, но в окружении есть `GWAPI_ADDR`, `GWAPI_KEY` и `NAMESPACE` (то есть mtop запущен внутри Jupyter Server в MLSpace), mtop не падает, а переключается на внутренний gateway — то самое API, с которым работает `client_lib` (`http://$GWAPI_ADDR`, заголовки `X-Api-Key` + `X-Namespace`, без токена). Запросы к gateway всегда идут напрямую, минуя `http_proxy` (это адрес внутри кластера).
+
+Что работает: список задач, логи через API, логи с NFS, SSH на rank 0, остановка, перезапуск, список нод задачи.
+
+Чего у gateway просто нет (поэтому это скрыто, а не показано пустым):
+
+| Возможность | Причина |
+|-------------|---------|
+| Вкладки Queue, Jupyter, Nodes, Tags | нужны allocations/queues/pods из публичного API |
+| Бар GPU и занятость очереди | нет `resources_status` и `/nodes` |
+| Колонки `P`, Description, Queue, GPUs, Utlz, Instance Type | в списке задач gateway только `job_name`, `status`, `created_at` |
+| Поля Allocation и Queue в Settings | нечего перечислять |
+| Статус Starting и Utlz | Monitoring API требует Bearer-токен и `project_id` |
+
+Duration считается для живых задач (сейчас минус время создания); у завершённых gateway не отдаёт время окончания, поэтому колонка пустая. Логи живой задачи gateway отдаёт потоком и не закрывает соединение — чтение ограничено (25 с, 20000 строк, 5 с простоя), последняя строка сообщает, почему чтение остановилось. При старте в stderr печатается, каких ключей не хватает и что режим ограничен.
+
 
 3. Активируйте своё conda окружение `conda activate your_env`
 4. `pip install -e .`
 5. `mtop`
 
-Тесты: `PYTHONPATH=src python -m unittest discover -s tests -v` (или `uv sync` и `uv run pytest` — pytest объявлен dev-зависимостью, пакет ставится в `.venv` из `src/`)
+Тесты: `pytest tests -q` (или `uv sync` и `uv run pytest` — pytest объявлен dev-зависимостью, пакет ставится в `.venv` из `src/`). Именно pytest, а не `python -m unittest discover`: `tests/conftest.py` фиксирует бэкенд (публичное API) для всех тестов, иначе на машине с пустым `creds.toml` они пойдут в gateway. Тесту, который проверяет gateway, флаг переключает сам тест.
 
 Линт: `ruff check src/ tests/` (конфиг в `pyproject.toml`)
 

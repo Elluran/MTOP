@@ -2,6 +2,7 @@ import curses
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
+from mtop.config import config as cfg
 from mtop.text_utils import wrap_instance_type, wrap_text
 from mtop.ui.constants import PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL, PAIR_RUNNING, PAIR_SELECTED, PAIR_SUCCESS
 from mtop.ui.draw_utils import safe_addstr
@@ -80,16 +81,30 @@ ALL_COLUMNS = [
 ]
 
 
-def resolve_columns(columns):
-    """Normalize a column selection against ALL_COLUMNS.
+# Columns the gateway job list has no data for (see cloud/gateway.py); they
+# would render as an empty or "?" strip in gateway mode.
+GATEWAY_MISSING_COLUMNS = ("P", "Description", "Queue", "GPUs", "Utlz", "Instance Type")
 
-    Unknown names are dropped and the result is returned in canonical table
-    order; ``None`` or an empty/fully-invalid selection means "all columns".
+
+def available_columns():
+    """Columns the current backend can actually fill."""
+    if getattr(cfg, "use_gateway", False):
+        return [name for name in ALL_COLUMNS if name not in GATEWAY_MISSING_COLUMNS]
+    return list(ALL_COLUMNS)
+
+
+def resolve_columns(columns):
+    """Normalize a column selection against the available columns.
+
+    Unknown names — and, in gateway mode, columns with no data behind them —
+    are dropped and the result is returned in canonical table order; ``None``
+    or an empty/fully-invalid selection means "all available columns".
     """
+    available = available_columns()
     if not columns:
-        return list(ALL_COLUMNS)
-    chosen = [name for name in ALL_COLUMNS if name in set(columns)]
-    return chosen or list(ALL_COLUMNS)
+        return available
+    chosen = [name for name in available if name in set(columns)]
+    return chosen or available
 
 
 def table_fits(width, height, headers, col_widths):

@@ -39,16 +39,27 @@ TAB_DEFS = [
 # main view itself still shows jobs.
 ALWAYS_ENABLED = ("settings",)
 
+# Tabs whose data (allocations, queues, pods, GPU metrics) exists only on the
+# public API, so they are hidden in gateway mode.
+PUBLIC_API_ONLY = ("queue", "jupyter", "nodes", "tags")
+
+
+def available_tab_defs():
+    if getattr(cfg, "use_gateway", False):
+        return [td for td in TAB_DEFS if td[0] not in PUBLIC_API_ONLY]
+    return list(TAB_DEFS)
+
 
 def enabled_tab_keys():
     """Keys of the enabled tabs in display order (settings always on)."""
+    available = available_tab_defs()
     saved = getattr(cfg, "tabs", None)
     if saved is None:
-        return [key for key, _ in TAB_DEFS]
+        return [key for key, _ in available]
     saved = set(saved)
     return [
         key
-        for key, _ in TAB_DEFS
+        for key, _ in available
         if key in saved or key in ALWAYS_ENABLED
     ]
 

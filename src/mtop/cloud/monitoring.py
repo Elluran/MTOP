@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from mtop.cloud import http
+from mtop.cloud import gateway, http
 from mtop.cloud.allocations import get_allocations
 from mtop.cloud.auth import get_token
 from mtop.config import config as cfg
@@ -458,6 +458,10 @@ def _refresh_pods(generation: int) -> None:
 
 def _schedule_refresh(jobs: list) -> None:
     global _updating, _pod_updating
+    if gateway.in_use():
+        # The Monitoring API needs a Bearer token and a project_id from the
+        # allocations endpoint; neither exists in gateway mode.
+        return
     with _lock:
         now = time.time()
         needs_running_refresh = now - _running_updated_at >= REFRESH_INTERVAL_SECONDS

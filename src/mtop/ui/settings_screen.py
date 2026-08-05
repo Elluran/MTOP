@@ -30,6 +30,7 @@ from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.tabs import (
     ALWAYS_ENABLED,
     TAB_DEFS,
+    available_tab_defs,
     draw_tabs,
     enabled_tab_keys,
     tab_at,
@@ -42,6 +43,17 @@ from mtop.ui.workspace_menu import WORKSPACES, show_workspace_menu
 SETTINGS_FIELDS_TOP = 3
 
 FIELDS = ["Workspace", "Allocation", "Queue", "Tabs", "Ignore proxy"]
+
+# Allocations and queues are read from the public API, so they cannot be
+# listed — let alone chosen — in gateway mode.
+PUBLIC_API_ONLY_FIELDS = ("Allocation", "Queue")
+
+
+def fields():
+    """Editable fields for the current backend, in display order."""
+    if getattr(cfg, "use_gateway", False):
+        return [name for name in FIELDS if name not in PUBLIC_API_ONLY_FIELDS]
+    return list(FIELDS)
 
 
 @dataclass
@@ -90,9 +102,10 @@ def _draw_screen(stdscr, ctx, selected):
             ),
             "Ignore proxy": "Yes" if getattr(cfg, "ignore_proxy", False) else "No",
         }
-        label_w = max(len(name) for name in FIELDS)
+        names = fields()
+        label_w = max(len(name) for name in names)
         start_row = SETTINGS_FIELDS_TOP
-        for i, name in enumerate(FIELDS):
+        for i, name in enumerate(names):
             attr = curses.color_pair(PAIR_SELECTED) if i == selected else curses.color_pair(PAIR_NORMAL)
             text = f"  {name.ljust(label_w)} : {values.get(name, '—')}"
             safe_addstr(stdscr, start_row + i, 1, text.ljust(max(0, width - 2))[: max(0, width - 2)], attr)
@@ -191,7 +204,7 @@ def _edit_tabs_field(stdscr, ctx):
     is persisted to config.toml (``tabs``) and tab numbers adapt to the
     enabled set on the next redraw.
     """
-    selectable = [td for td in TAB_DEFS if td[0] not in ALWAYS_ENABLED]
+    selectable = [td for td in available_tab_defs() if td[0] not in ALWAYS_ENABLED]
     labels = dict(selectable)
     items = [label for _, label in selectable]
     enabled = set(enabled_tab_keys())
@@ -232,6 +245,8 @@ def show_settings_screen(stdscr, ctx):
     _restore_blocking_input(stdscr)
     selected = 0
     while True:
+        names = fields()
+        selected = min(selected, len(names) - 1)
         _draw_screen(stdscr, ctx, selected)
         key = stdscr.getch()
         if key == KEY_CTRL_C:
@@ -247,14 +262,14 @@ def show_settings_screen(stdscr, ctx):
             return dest
         edit_field = None
         if key == curses.KEY_UP:
-            selected = (selected - 1) % len(FIELDS)
+            selected = (selected - 1) % len(names)
         elif key == curses.KEY_DOWN:
-            selected = (selected + 1) % len(FIELDS)
+            selected = (selected + 1) % len(names)
         elif key == curses.KEY_MOUSE:
             event = mouse_event()
             direction = wheel_direction(event)
             if direction:
-                selected = (selected + direction) % len(FIELDS)
+                selected = (selected + direction) % len(names)
             elif event is not None and is_left_click(event[2]):
                 click_x, click_y = event[0], event[1]
                 height, width = stdscr.getmaxyx()
@@ -264,11 +279,11 @@ def show_settings_screen(stdscr, ctx):
                         return dest
                 else:
                     index = click_y - SETTINGS_FIELDS_TOP
-                    if 0 <= index < len(FIELDS):
+                    if 0 <= index < len(names):
                         selected = index
-                        edit_field = FIELDS[index]
+                        edit_field = names[index]
         elif key in (ord("\n"), curses.KEY_ENTER):
-            edit_field = FIELDS[selected]
+            edit_field = names[selected]
         if edit_field:
             _run_editor(stdscr, ctx, edit_field)
             _restore_blocking_input(stdscr)

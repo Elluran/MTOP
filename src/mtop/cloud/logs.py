@@ -2,7 +2,7 @@ from typing import Optional
 
 import requests
 
-from . import http
+from . import gateway, http
 from .auth import get_token
 
 
@@ -12,6 +12,9 @@ def get_job_logs(
     workspace_id: Optional[str] = None,
     region: str = "SR008",
 ):
+    if gateway.in_use():
+        return gateway.get_job_logs(job_name, region)
+
     url = f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}/logs"
     access_token = get_token()
 

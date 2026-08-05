@@ -145,16 +145,22 @@ def show_action_menu(jobs_data, selected_job, stdscr, nodes_state=None):
     MAX_NODE_LINES = 6
 
     def build_details(nodes_text):
-        lines = [
-            f"Status: {job.get('display_status', job.get('status', '—'))}",
-            f"Priority: {job.get('priority_class') or '?'}",
-            f"Queue: {job.get('queue_name') or '—'}",
-            f"GPUs: {job.get('gpu_count', '—')}",
-        ]
+        lines = [f"Status: {job.get('display_status', job.get('status', '—'))}"]
+        # Priority, queue, GPUs and the description come from the public API;
+        # in gateway mode there is nothing to put on those rows.
+        if not getattr(cfg, "use_gateway", False):
+            lines += [
+                f"Priority: {job.get('priority_class') or '?'}",
+                f"Queue: {job.get('queue_name') or '—'}",
+                f"GPUs: {job.get('gpu_count', '—')}",
+            ]
         # The node list may wrap over several rows; the window resizes so the
         # description below stays visible instead of being erased.
         lines.extend(wrap_text(f"Nodes: {nodes_text}", content_width)[:MAX_NODE_LINES])
-        lines.extend(wrap_text(f"Description: {job_description}", content_width)[:2])
+        if not getattr(cfg, "use_gateway", False):
+            lines.extend(
+                wrap_text(f"Description: {job_description}", content_width)[:2]
+            )
         return lines
 
     kitten = [

@@ -33,26 +33,31 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 - **Color-coded statuses** — Running, Starting, completed, failed, and other states are highlighted in the job table.
 - **Color-coded priorities** — Queue priority (`priority_class` from the API) is shown in a compact **P** column as H (high, red), M (medium, green), or L (low, yellow).
 - **Cached authentication** — Service-account tokens are obtained once and stored in `token.json` until expiry.
+- **Credentials from the environment** — `workspace_api_key` and `workspace_id` may be left empty in `creds.toml`; they then come from the variables the MLSpace Jupyter image exports — the same ones `client_lib` reads (`config.py`: `CREDS_ENV_FALLBACKS`, resolved by `resolve_creds`), with the file always winning: `workspace_api_key` ← `GWAPI_KEY`, `workspace_id` ← `WORKSPACE_ID`/`MLS_NTB_WORKSPACE_ID`/third segment of `NB_PREFIX`. `client_id`/`client_secret` have no environment source at all (nothing in the image carries them) and the public API rejects every request without a Bearer token, so they must be filled in for public mode.
+- **Two backends (`cfg.backend`)** — `resolve_backend` in `config.py` picks one at import time: **public** (all four credentials resolved — the Distributed Train public API, everything below applies) or **gateway** (`cfg.use_gateway`: `client_id`/`client_secret` missing but `GWAPI_ADDR`/`GWAPI_KEY`/`NAMESPACE` present, i.e. running inside an MLSpace Jupyter server). Only when neither is possible does MTOP print the missing credentials and exit; in gateway mode it prints them as a warning and starts with a reduced feature set.
+- **Gateway mode** — `cloud/gateway.py` talks to the in-cluster gateway `client_lib` uses (`http://$GWAPI_ADDR`, `X-Api-Key` + `X-Namespace`, no Bearer token, proxies always bypassed since the address is cluster-internal). The dispatch is invisible to callers: `cloud/jobs.py` (`list_jobs`, `delete_job`, `restart_job`, `get_job_nodes`) and `cloud/logs.py` route to it when `gateway.in_use()`. What the gateway does not have is hidden rather than shown empty: the Queue/Jupyter/Nodes/Tags tabs (`ui/tabs.py`: `PUBLIC_API_ONLY`), the columns with no data (`ui/job_list.py`: `GATEWAY_MISSING_COLUMNS` — `P`, Description, Queue, GPUs, Utlz, Instance Type), the Allocation/Queue fields in Settings (`ui/settings_screen.py`: `PUBLIC_API_ONLY_FIELDS`), the same rows in the job action menu, and both GPU bars (replaced by one "GPU usage unavailable" line). The allocation/queue startup prompts are skipped — the region is the whole scope — and `allocations.py`, `nodes.py`, `monitoring.py` and the priority enrichment return empty/None instead of calling the public API. `Duration` is derived from the creation time for live jobs only (the gateway reports no end time); `created_dt` comes from its `created_at`. Its `/read_logs/v2` streams and follows a live job's log, so reads stop at 25s / 20000 lines / 5s idle and the last line says which limit was hit.
 
 ## Project Structure
 
 ```
 mtop/
 ├── pyproject.toml          # Package metadata; entry point: mtop → curses_app:main_wrapper; pytest + ruff config (E/W/F/I/UP/B/SIM, line-length 120)
+├── tests/conftest.py       # Pins the backend to the public API for every test (the resolved backend depends on creds.toml, so run the suite with pytest, not unittest discovery)
 ├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns, enabled tabs, ignore_proxy (+ optional shared_queue, gpu_per_node, workspace_ns, ssh_dir)
-├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
+├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id (the workspace ones may be left empty and come from the environment instead)
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor): view state, key/mouse dispatch, modals, tab routing, startup prompts
     ├── job_state.py        # JobState: everything fetched from the API (jobs, allocation name, GPU numbers, per-job nodes) + one refresh() round; no curses
     ├── job_filters.py      # Pure job filter/search/sort helpers + SORT_KEYS (no curses, no network)
     ├── clipboard.py        # OSC 52 clipboard copy (click-to-copy)
-    ├── config.py           # Loads creds.toml and config.toml (creates empty templates if absent) into a Config singleton
+    ├── config.py           # Loads creds.toml (with per-key environment fallbacks) and config.toml (creates empty templates if absent) into a Config singleton
     ├── ssh.py              # Direct SSH to job nodes: host derived from job name, per-namespace key from ssh_dir/workspace_ns
     ├── text_utils.py       # Text wrapping helpers for the UI
     ├── utils.py            # API call cooldown and background-thread caching decorators
     ├── get_nfs_logs.py     # Resolves log file paths on NFS for a job
     ├── cloud/              # Cloud.ru API client layer
     │   ├── http.py         # requests get/post/delete wrappers honouring the ignore_proxy setting
+    │   ├── gateway.py      # In-cluster gateway backend (client_lib's API) used when client_id/client_secret are absent: jobs, logs, stop, restart, job nodes
     │   ├── auth.py         # Service auth and token caching
     │   ├── jobs.py         # list_jobs, delete_job, restart_job
     │   ├── allocations.py  # Allocation list and GPU resource status
@@ -79,7 +84,7 @@ mtop/
 
 ## Configuration & Usage
 
-1. Fill in `creds.toml` at the project root. Both `creds.toml` and `config.toml` are created with empty templates on first launch if missing; MTOP exits with an error until `creds.toml` is filled in. Workspace, allocation, and queue are then chosen via startup menus and persisted automatically.
+1. Fill in `creds.toml` at the project root (keys already present in the environment may be left empty — see *Credentials from the environment*). Both `creds.toml` and `config.toml` are created with empty templates on first launch if missing. MTOP exits with an error listing the missing credentials only when no backend is reachable at all; with the gateway environment present it starts in *gateway mode* instead. Workspace, allocation, and queue are then chosen via startup menus and persisted automatically.
 2. Install: `pip install -e .` (or use `uv`).
 3. Run: `mtop`
 
@@ -126,7 +131,21 @@ Docs:
 - [Distributed Train API reference](https://cloud.ru/docs/aicloud/mlspace/concepts/api)
 - [Cloud.ru AI API base](https://api.ai.cloud.ru)
 
-Auth: Bearer token from `service_auth`, plus `x-api-key` and `x-workspace-id` headers (from `creds.toml`).
+Auth: Bearer token from `service_auth`, plus `x-api-key` and `x-workspace-id` headers (from `creds.toml`, or from the environment for keys left empty there).
+
+### In-cluster gateway API (gateway-mode fallback)
+
+Base URL: `http://$GWAPI_ADDR` (e.g. `global-gw.aicloud-api.svc.cluster.local`), reachable only from inside the cluster. Implementation: `cloud/gateway.py`.
+
+| Endpoint | Used for |
+|----------|----------|
+| `POST /job_list` | Job list — returns only `job_name`, `status`, `created_at` |
+| `POST /read_logs/v2` | Job logs (streams; follows a live job, so reads are bounded) |
+| `POST /delete_job/v2` | Stop job |
+| `POST /restart_job` | Restart job |
+| `GET /job_dispatcher/jobs/{job_name}/nodes` | Assigned nodes shown in job details |
+
+Auth: `X-Api-Key: $GWAPI_KEY` + `X-Namespace: $NAMESPACE` — no Bearer token, which is why this backend needs nothing but environment variables. There are no allocation, queue, pod, notebook or metric endpoints here, hence the hidden tabs/columns in gateway mode.
 
 ### Monitoring service API (GPU utilization)
 

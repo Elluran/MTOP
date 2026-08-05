@@ -24,7 +24,7 @@ import requests
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown, reset_cached
 
-from . import http
+from . import gateway, http
 from .auth import get_token
 
 BASE_URL = "https://api.ai.cloud.ru/public/v2"
@@ -42,6 +42,9 @@ def _headers() -> dict:
 
 
 def _get(path: str, params: dict | None = None):
+    if gateway.in_use():
+        # Allocations, queues, pods and notebooks live only on the public API.
+        raise RuntimeError(gateway.UNAVAILABLE_MSG)
     response = http.get(
         f"{BASE_URL}{path}", headers=_headers(), params=params, timeout=30
     )
@@ -596,7 +599,7 @@ def get_queue_occupancy():
     cooldown because it hits the rate-limited ``/nodes`` endpoint.
     """
     queue_name = getattr(cfg, "queue_name", None)
-    if not queue_name or not cfg.allocation_id:
+    if gateway.in_use() or not queue_name or not cfg.allocation_id:
         return None
 
     snapshot = get_cluster_snapshot(

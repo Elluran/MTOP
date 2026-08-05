@@ -37,7 +37,7 @@ from mtop.ui.constants import (
 )
 from mtop.ui.draw_utils import restore_poll_mode
 from mtop.ui.free_nodes_screen import show_free_nodes_screen
-from mtop.ui.job_list import ALL_COLUMNS, resolve_columns
+from mtop.ui.job_list import available_columns, resolve_columns
 from mtop.ui.main_screen import MainFrame, MainScreen
 from mtop.ui.mouse import enable_mouse, is_left_click, mouse_event, wheel_direction
 from mtop.ui.notifications import show_notification
@@ -312,14 +312,15 @@ class JobMonitor:
         persisted to config.toml (``columns``). An empty selection is ignored
         so at least one column always stays visible.
         """
-        sections = [("Columns", list(ALL_COLUMNS))]
+        columns = available_columns()
+        sections = [("Columns", columns)]
         selected = {(0, c) for c in self.visible_columns}
 
         def apply_live(selection):
             chosen = {item for (sec, item) in selection if sec == 0}
             if not chosen:
                 return
-            self.visible_columns = [c for c in ALL_COLUMNS if c in chosen]
+            self.visible_columns = [c for c in columns if c in chosen]
             self.draw_main_screen(flush=False)
 
         result = show_filter_menu(
@@ -597,6 +598,11 @@ def _prompt_startup_selection(stdscr):
             return False
         cfg.save(region=chosen)
 
+    # Allocations and queues exist only on the public API; in gateway mode the
+    # region (which the gateway job list needs) is the whole scope.
+    if cfg.use_gateway:
+        return True
+
     if not cfg.allocation_id:
         allocs = allocations.allocations_for_workspace()
         alloc_names = sorted(a.get("name") for a in allocs if a.get("name"))
@@ -640,7 +646,11 @@ def _prompt_startup_selection(stdscr):
 
 def main(stdscr):
     """Main function to run the job monitor."""
-    if not cfg.region or not cfg.allocation_id or not getattr(cfg, "queue_name", None):
+    needs_scope = not cfg.region or (
+        not cfg.use_gateway
+        and (not cfg.allocation_id or not getattr(cfg, "queue_name", None))
+    )
+    if needs_scope:
         setup_colors()
     if not _prompt_startup_selection(stdscr):
         return
@@ -652,8 +662,16 @@ def main(stdscr):
 
 def main_wrapper():
     if cfg.creds_missing:
+        print(f"Missing credentials: {', '.join(cfg.missing_creds)}", file=sys.stderr)
         print(CREDS_MISSING_MSG, file=sys.stderr)
         sys.exit(1)
+    if cfg.use_gateway:
+        print(
+            f"Missing credentials: {', '.join(cfg.missing_creds)} — running in "
+            "gateway mode: jobs, logs, stop and restart only (no allocations, "
+            "queues, priorities, GPU numbers or utilization).",
+            file=sys.stderr,
+        )
     try:
         os.environ.setdefault("ESCDELAY", "25")
         curses.wrapper(main)

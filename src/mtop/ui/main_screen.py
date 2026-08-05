@@ -250,6 +250,17 @@ class MainScreen:
         height, width = self.stdscr.getmaxyx()
         if height < JOBS_WINDOW_TOP or width < 20:
             return
+        if getattr(cfg, "use_gateway", False):
+            # No allocation or queue numbers exist in gateway mode, so there is
+            # nothing to fill these bars with — say so instead of "Fetching...".
+            self.stdscr.addstr(
+                ALLOC_BAR_ROW, 1,
+                "GPU usage unavailable: gateway mode (no client_id/client_secret)"[
+                    : width - 2
+                ],
+                curses.color_pair(PAIR_NORMAL) | curses.A_DIM,
+            )
+            return
         alloc_label = frame.allocation_name or "allocation"
         queue_name = getattr(cfg, "queue_name", None)
         queue_label = f"{queue_name} (queue)" if queue_name else None
