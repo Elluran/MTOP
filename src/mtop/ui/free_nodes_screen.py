@@ -16,7 +16,7 @@ import requests
 
 from mtop.cloud import nodes
 from mtop.ui.constants import KEY_CTRL_C, KEY_ESC, PAIR_ERROR, PAIR_HEADER, PAIR_INFO, PAIR_NORMAL
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.draw_utils import draw_screen_header, restore_poll_mode, safe_addstr
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction
 from mtop.ui.tabs import draw_tabs, tab_at, tab_for_number
 
@@ -176,13 +176,15 @@ def show_free_nodes_screen(
     queue_name: str | None,
     shared_queue_name: str = "shared",
     allocation_name: str | None = None,
-    job_labels=None
+    job_labels=None,
+    header: str = "MTOP"
 ):
     """Show the scrollable free-nodes report for ``queue_name``.
 
     ``job_labels`` maps job name -> description, shown right after the task
-    name. Returns the key of the tab to switch to ("jobs", "jupyter",
-    "nodes", "settings") or "quit".
+    name. ``header`` is the top-line text, shared with the other views.
+    Returns the key of the tab to switch to ("jobs", "jupyter", "nodes",
+    "settings") or "quit".
     """
     report_lines: list[tuple[str, int]] | None = None
     refresh_lock = threading.Lock()
@@ -223,8 +225,9 @@ def show_free_nodes_screen(
         stdscr.erase()
 
         if report_lines is None:
+            draw_screen_header(stdscr, header)
             loading = f"Loading node report for queue '{queue_name}'..."
-            safe_addstr(stdscr, 0, 0, loading[: width - 1], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
+            safe_addstr(stdscr, 2, 1, loading[: max(0, width - 2)], curses.color_pair(PAIR_INFO))
             row = height - 1
             draw_tabs(stdscr, row, active="queue")
         else:
@@ -232,9 +235,7 @@ def show_free_nodes_screen(
             max_scroll = max(0, len(report_lines) - visible_lines)
             scroll_pos = min(scroll_pos, max_scroll)
 
-            header = "Free Nodes Report - ↑↓ scroll, PgUp/PgDn page, Home/End top/bottom"
-            safe_addstr(stdscr, 0, 0, header[: width - 1], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
-            safe_addstr(stdscr, 1, 0, "─" * (width - 1), curses.color_pair(PAIR_HEADER))
+            draw_screen_header(stdscr, header)
 
             for i in range(visible_lines):
                 line_idx = scroll_pos + i

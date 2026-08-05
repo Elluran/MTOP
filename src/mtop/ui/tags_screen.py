@@ -49,7 +49,7 @@ from mtop.ui.constants import (
     PAIR_SELECTED,
     SEGMENT_PAIR_BASE,
 )
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.draw_utils import draw_screen_header, restore_poll_mode, safe_addstr
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.tabs import draw_hints, draw_tabs, hint_at, tab_at, tab_for_number
@@ -411,8 +411,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
         )
 
         # Header (rows 0-1): same text as on the Jobs view.
-        safe_addstr(stdscr, 0, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
-        safe_addstr(stdscr, 1, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
+        draw_screen_header(stdscr, header)
 
         # Share bar (row 3, with an empty line before and after it): one
         # segment per tag, proportional to its share of the bar's total. The

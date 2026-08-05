@@ -24,7 +24,7 @@ from mtop.ui.constants import (
     PAIR_RUNNING,
     PAIR_SUCCESS,
 )
-from mtop.ui.draw_utils import safe_addstr
+from mtop.ui.draw_utils import draw_screen_header, safe_addstr
 from mtop.ui.job_list import draw_job_list
 from mtop.ui.tabs import draw_hints, draw_tabs, hint_at
 
@@ -155,15 +155,7 @@ class MainScreen:
         this reflects the typing progress at any moment.
         """
         height, width = self.stdscr.getmaxyx()
-        safe_addstr(
-            self.stdscr, 0, 0, self._revealed_header()[: max(0, width - 1)],
-            curses.color_pair(PAIR_HEADER) | curses.A_BOLD
-        )
-        if height > 1:
-            safe_addstr(
-                self.stdscr, 1, 0, "─" * max(0, width - 1),
-                curses.color_pair(PAIR_HEADER)
-            )
+        draw_screen_header(self.stdscr, self._revealed_header())
         if frame.jobs_error and height > ERROR_ROW:
             error_text = f"API error: {frame.jobs_error} (cached data)"
             safe_addstr(

@@ -17,11 +17,15 @@ from mtop.ui.constants import (
     PAIR_NORMAL,
     PAIR_SELECTED,
 )
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.draw_utils import draw_screen_header, restore_poll_mode, safe_addstr
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction, window_coords
 from mtop.ui.notifications import show_notification
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.tabs import draw_hints, draw_tabs, hint_at, tab_at, tab_for_number
+
+# Rows: header (0-1), filter/status line (2), table header (4).
+STATUS_ROW = 2
+TABLE_TOP = 4
 
 # Footer hint actions mapped to the keypress that triggers them, so a click
 # can be dispatched through the normal key handling of the view.
@@ -500,7 +504,8 @@ def show_resource_screen(
     initial_mode,
     allocation_name=None,
     allowed_queues=None,
-    job_labels=None
+    job_labels=None,
+    header="MTOP"
 ):
     mode = initial_mode
     allowed_queues = (
@@ -563,10 +568,11 @@ def show_resource_screen(
     def draw_rows(rows, queue, pending):
         stdscr.erase()
         height, width = stdscr.getmaxyx()
+        draw_screen_header(stdscr, header)
 
         if snapshot is None:
             message = "Loading cluster data..." if pending else "No cluster data"
-            safe_addstr(stdscr, 0, 1, message[: max(0, width - 2)], curses.color_pair(PAIR_INFO))
+            safe_addstr(stdscr, STATUS_ROW, 1, message[: max(0, width - 2)], curses.color_pair(PAIR_INFO))
         else:
             if mode == "nodes":
                 filter_text = (
@@ -584,7 +590,7 @@ def show_resource_screen(
                 filter_text += f" search:{query[mode]}"
             if snapshot.get("error"):
                 filter_text += " · stale/error"
-            safe_addstr(stdscr, 0, 0, filter_text[: max(0, width - 1)], curses.color_pair(PAIR_INFO))
+            safe_addstr(stdscr, STATUS_ROW, 0, filter_text[: max(0, width - 1)], curses.color_pair(PAIR_INFO))
 
         selected[mode] = min(selected[mode], max(0, len(rows) - 1))
         # (text, action) hint segments; actions are hit-tested on mouse
@@ -601,9 +607,9 @@ def show_resource_screen(
         row = height - 1
         try:
             if mode == "nodes":
-                _draw_nodes(stdscr, rows, selected[mode], 2, width, height)
+                _draw_nodes(stdscr, rows, selected[mode], TABLE_TOP, width, height)
             else:
-                _draw_jupyter(stdscr, rows, selected[mode], 2, width, height)
+                _draw_jupyter(stdscr, rows, selected[mode], TABLE_TOP, width, height)
             # Tabs panel in the bottom-left corner, matching the jobs screen.
             tabs_end = draw_tabs(stdscr, row, active=mode)
             hint_x = tabs_end + 2

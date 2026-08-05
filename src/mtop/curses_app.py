@@ -252,6 +252,7 @@ class JobMonitor:
                 block=True
             ),
             screen_lock=self.screen.screen_lock,
+            header=self.screen.header,
         )
         try:
             return show_settings_screen(self.stdscr, ctx)
@@ -348,7 +349,8 @@ class JobMonitor:
             mode,
             self.state.allocation_name,
             self._allowed_queues(),
-            self.state.job_labels()
+            self.state.job_labels(),
+            header=self.screen.header
         )
 
     def open_queue_view(self):
@@ -362,7 +364,8 @@ class JobMonitor:
             getattr(cfg, "queue_name", None),
             shared_queue_name=getattr(cfg, "shared_queue", "shared"),
             allocation_name=self.state.allocation_name,
-            job_labels=self.state.job_labels()
+            job_labels=self.state.job_labels(),
+            header=self.screen.header
         )
 
     def open_tags_view(self):

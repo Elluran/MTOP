@@ -30,6 +30,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
   - SSH to rank 0 via direct ssh (`ssh.py`: host `<job>-mpimaster-0.<job>`, port 2222, key `<ssh_dir>/<workspace_ns>`); no external CLI needed
   - Restart a job (creates a new job with the same parameters), with confirmation
   - Stop (delete) a job, with confirmation
+- **Unified screen header** — Every view (Jobs, Queue, Jupyter, Nodes, Tags, Settings) opens with the same two rows: the `MTOP - <phrase>` title and a horizontal rule (`draw_screen_header` in `ui/draw_utils.py`). The phrase is picked at random per launch and typed out on the Jobs view; the other views are handed the finished text. On Jupyter and Nodes the filter/status line sits below the header (row 2), with the table starting at row 4.
 - **Color-coded statuses** — Running, Starting, completed, failed, and other states are highlighted in the job table.
 - **Color-coded priorities** — Queue priority (`priority_class` from the API) is shown in a compact **P** column as H (high, red), M (medium, green), or L (low, yellow).
 - **Cached authentication** — Service-account tokens are obtained once and stored in `token.json` until expiry.
@@ -66,7 +67,7 @@ mtop/
     │   └── logs.py         # Fetch job logs from the API
     └── ui/                 # Curses UI components
         ├── constants.py    # Named color pairs, key codes (Esc/Ctrl+C/Enter), poll timeout
-        ├── draw_utils.py   # safe_addstr (clipping, never raises) + restore_poll_mode helper
+        ├── draw_utils.py   # safe_addstr (clipping, never raises), draw_screen_header (the shared two-row title+rule), restore_poll_mode
         ├── main_screen.py  # Jobs view rendering (MainScreen): header + typing animation, GPU bars, job window, footer, click hit-testing; drawn from a ``MainFrame`` snapshot
         ├── job_list.py     # Renders the scrollable job table; returns row spans for click hit-testing
         ├── mouse.py        # Mouse wheel + click helpers (incl. screen→window coord translation)

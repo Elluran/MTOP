@@ -18,12 +18,11 @@ from mtop.config import config as cfg
 from mtop.ui.constants import (
     KEY_CTRL_C,
     KEY_ESC,
-    PAIR_HEADER,
     PAIR_INFO,
     PAIR_NORMAL,
     PAIR_SELECTED,
 )
-from mtop.ui.draw_utils import safe_addstr
+from mtop.ui.draw_utils import draw_screen_header, safe_addstr
 from mtop.ui.mouse import is_left_click, mouse_event, wheel_direction
 from mtop.ui.notifications import show_notification
 from mtop.ui.status_filter_menu import show_filter_menu
@@ -74,6 +73,8 @@ class SettingsContext:
     resolve_allocation_name: Callable[[], str | None]
     # Serializes curses output with the caller's other drawing threads.
     screen_lock: object = field(default_factory=nullcontext)
+    # Top-line text, shared with the other views.
+    header: str = "MTOP"
 
 
 def _restore_blocking_input(stdscr):
@@ -87,11 +88,7 @@ def _draw_screen(stdscr, ctx, selected):
     with ctx.screen_lock:
         stdscr.erase()
         height, width = stdscr.getmaxyx()
-        safe_addstr(
-            stdscr, 0, 0, "Settings"[: max(0, width - 1)],
-            curses.color_pair(PAIR_HEADER) | curses.A_BOLD,
-        )
-        safe_addstr(stdscr, 1, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
+        draw_screen_header(stdscr, ctx.header)
         enabled = set(enabled_tab_keys())
         values = {
             "Workspace": cfg.region or "—",
