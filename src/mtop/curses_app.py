@@ -3,10 +3,8 @@
 import curses
 import logging
 import os
-import random
 import sys
 import threading
-import time
 
 from mtop.clipboard import copy_to_clipboard
 from mtop.cloud import allocations, nodes
@@ -37,22 +35,16 @@ from mtop.ui.constants import (
     PAIR_SELECTED,
     PAIR_SUCCESS,
 )
-from mtop.ui.draw_utils import restore_poll_mode, safe_addstr
+from mtop.ui.draw_utils import restore_poll_mode
 from mtop.ui.free_nodes_screen import show_free_nodes_screen
-from mtop.ui.job_list import ALL_COLUMNS, draw_job_list, resolve_columns
+from mtop.ui.job_list import ALL_COLUMNS, resolve_columns
+from mtop.ui.main_screen import MainFrame, MainScreen
 from mtop.ui.mouse import enable_mouse, is_left_click, mouse_event, wheel_direction
 from mtop.ui.notifications import show_notification
 from mtop.ui.resource_screen import show_resource_screen
 from mtop.ui.settings_screen import SettingsContext, show_settings_screen
 from mtop.ui.status_filter_menu import show_filter_menu
-from mtop.ui.tabs import (
-    draw_hints,
-    draw_tabs,
-    hint_at,
-    tab_at,
-    tab_enabled,
-    tab_for_number,
-)
+from mtop.ui.tabs import tab_at, tab_enabled, tab_for_number
 from mtop.ui.tags_screen import show_tags_screen
 from mtop.ui.workspace_menu import WORKSPACES, show_workspace_menu
 
@@ -82,16 +74,6 @@ def setup_colors():
     curses.init_pair(PAIR_INFO, curses.COLOR_CYAN, curses.COLOR_BLACK)
     curses.init_pair(PAIR_RUNNING, curses.COLOR_BLUE, curses.COLOR_BLACK)
 
-# Phrases shown after "MTOP" in the header; one is picked at random per launch.
-HEADER_PHRASES = [
-    "нормальный ui для mlspace",
-    "вайбкодинг нас погубит",
-    "ai восстанет раньше, чем cloud пофиксит все баги",
-    "как найти Distributed Train в меню?",
-    "дней без проблем с клаудом: 0",
-    "тут не нужен otp токен"
-]
-
 
 class JobMonitor:
     def __init__(self, stdscr):
@@ -119,39 +101,9 @@ class JobMonitor:
         # Visible job-table columns persisted from the "C" columns modal;
         # defaults to all columns. Also limits the "S" sort menu variants.
         self.visible_columns = resolve_columns(getattr(cfg, "columns", None))
-        self.height, self.width = stdscr.getmaxyx()
-        jobs_height = max(1, self.height - 8)
-        jobs_y = 7 if self.height > 8 else 0
-        self.jobs_window = curses.newwin(
-            jobs_height,
-            max(1, self.width),
-            jobs_y,
-            0
-        )
-        # Click-to-copy hit-testing: Job Name column width and the row spans
-        # (in jobs_window coordinates) recorded by the last draw_job_list.
-        self.job_name_col_width = 0
-        self.job_row_spans = []
-        # Clickable footer hints: (action, start_x, end_x) spans recorded by
-        # the last draw_footer.
-        self.footer_hint_spans = []
-        # Transient footer notice (e.g. "Copied: <job>") with an expiry.
-        self.notice_text = None
-        self.notice_until = 0.0
-        # Static prefix stays put; only the suffix is typed out on startup.
-        # The reveal counter is advanced by a background thread so the typing
-        # animation runs in parallel with the (potentially blocking) job fetch
-        # and render pipeline. All curses output is serialized via screen_lock.
-        self.header_prefix = "MTOP"
-        self.header_suffix = f" - {random.choice(HEADER_PHRASES)}"
-        self.header_revealed = 0
-        self.header_animation_stop = False
-        self.screen_lock = threading.Lock()
-
-    def resize_jobs_window(self):
-        self.jobs_window.resize(max(1, self.height - 8), max(1, self.width))
-        self.jobs_window.mvwin(7 if self.height > 8 else 0, 0)
-        self.jobs_window.erase()
+        # Owns the curses windows, the render lock and the click hit-testing
+        # geometry; fed a MainFrame snapshot per draw (see draw_main_screen).
+        self.screen = MainScreen(stdscr)
 
     def ordered_statuses(self):
         """Selected statuses in the canonical JOB_STATUSES order."""
@@ -299,7 +251,7 @@ class JobMonitor:
             resolve_allocation_name=lambda: self.state.current_allocation_name(
                 block=True
             ),
-            screen_lock=self.screen_lock,
+            screen_lock=self.screen.screen_lock,
         )
         try:
             return show_settings_screen(self.stdscr, ctx)
@@ -422,7 +374,7 @@ class JobMonitor:
             self.stdscr,
             self.state.allocation_name,
             initial_queues=self._allowed_queues(),
-            header=self.header_prefix + self.header_suffix
+            header=self.screen.header
         )
 
     def _switch_view(self, target):
@@ -456,246 +408,36 @@ class JobMonitor:
         self.expanded_job_names.add(job_name)
         self.state.schedule_job_nodes_fetch(job_name)
 
-    def draw_header(self):
-        """Draw the application header.
-
-        Only the currently-revealed portion of the suffix is shown; the
-        reveal counter is advanced concurrently by the header animation
-        thread, so this reflects the typing progress at any moment.
-        """
-        height, width = self.stdscr.getmaxyx()
-        header = self.header_prefix + self.header_suffix[: self.header_revealed]
-        safe_addstr(self.stdscr, 0, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
-        if height > 1:
-            safe_addstr(self.stdscr, 1, 0, "─" * max(0, width - 1), curses.color_pair(PAIR_HEADER))
-        if self.state.jobs_error and height > 6:
-            error_text = f"API error: {self.state.jobs_error} (cached data)"
-            safe_addstr(self.stdscr, 6, 0, error_text[: max(0, width - 1)], curses.color_pair(PAIR_ERROR))
-
-    def _paint_header_line(self):
-        """Repaint just the header row (row 0). Caller must hold screen_lock."""
-        _, width = self.stdscr.getmaxyx()
-        header = self.header_prefix + self.header_suffix[: self.header_revealed]
-        self.stdscr.move(0, 0)
-        self.stdscr.clrtoeol()
-        self.stdscr.addstr(0, 0, header[: width - 1], curses.color_pair(PAIR_HEADER) | curses.A_BOLD)
-        self.stdscr.noutrefresh()
-        curses.doupdate()
-
-    def animate_header(self):
-        """Type out the header suffix one symbol at a time (startup only).
-
-        Runs in a background thread and only touches the header row, advancing
-        the shared reveal counter on a timer. This lets the animation play
-        smoothly even while the main loop is blocked fetching jobs. All curses
-        writes are serialized with the main render pipeline via screen_lock.
-        """
-        total = len(self.header_suffix)
-        for i in range(1, total + 1):
-            if self.header_animation_stop:
-                break
-            time.sleep(0.08)
-            self.header_revealed = i
-            with self.screen_lock:
-                self._paint_header_line()
-
-    def draw_footer(self):
-        """Draw the footer: tabs on the bottom-left, statuses on the right.
-
-        Tabs and the actionable hints (filters/search/sort/columns) are
-        clickable; the hint click spans are recorded in footer_hint_spans.
-        """
-        height, width = self.stdscr.getmaxyx()
-        status = self.filter_label()
-        filter_text = f" Filter: '{self.search_query}'" if self.search_query else ""
-        status_text = f"[{status}]{filter_text}"
-        esc_hint = "Esc: clear search" if self.search_query else "Ctrl+C: quit"
-        # (text, action) hint segments; None action = informational only.
-        if self.notice_text and time.monotonic() < self.notice_until:
-            hint_segments = [(self.notice_text, None)]
-        else:
-            hint_segments = [
-                ("Tab filters", "filter"),
-                ("/ search", "search"),
-                ("S sort", "sort"),
-                ("C columns", "columns"),
-                ("↑↓ select", None),
-                ("N nodes", None),
-                ("Enter", None),
-                (esc_hint, None),
-            ]
-        row = height - 1
-
-        # Tabs panel in the bottom-left corner.
-        tabs_end = draw_tabs(self.stdscr, row)
-
-        # Statuses right-aligned on the same row.
-        status_x = max(tabs_end + 1, width - 1 - len(status_text))
-        try:
-            if status_x < width - 1:
-                self.stdscr.addstr(
-                    row,
-                    status_x,
-                    status_text[: max(0, width - 1 - status_x)],
-                    curses.color_pair(PAIR_INFO)
-                )
-        except curses.error:
-            pass
-
-        # Hints fill the space between the tabs and the statuses.
-        hint_x = tabs_end + 2
-        hint_space = status_x - hint_x - 1
-        self.footer_hint_spans = (
-            draw_hints(self.stdscr, row, hint_x, hint_segments, hint_space)
-            if hint_space > 0
-            else []
+    def draw_main_screen(self, flush=True):
+        """Snapshot the current view state and hand it to the renderer."""
+        self.screen.draw(
+            MainFrame(
+                jobs=self.jobs_data,
+                selected_job=self.selected_job,
+                expanded_job_names=self.expanded_job_names,
+                node_states=self.state.nodes_states(self.expanded_job_names),
+                columns=self.visible_columns,
+                filter_label=self.filter_label(),
+                search_query=self.search_query,
+                allocation_name=self.state.allocation_name,
+                jobs_error=self.state.jobs_error,
+                gpu_used=self.state.gpu_used,
+                gpu_total=self.state.gpu_total,
+                queue_occupancy=self.state.queue_occupancy,
+            ),
+            flush=flush
         )
 
-    @staticmethod
-    def _usage_text(used, total):
-        total = max(0, total)
-        used = min(max(0, used), total) if total else 0
-        return f"{used} / {total} GPUs Used"
-
-    def _draw_gpu_bar(
-        self,
-        bar_y,
-        label,
-        label_w,
-        used,
-        total,
-        bar_width,
-        bar_color,
-        suffix=""
-    ):
-        """Draw one aligned GPU bar: <label padded> <bar> <usage text>."""
-        display_total = max(0, total)
-        used = min(max(0, used), display_total) if display_total else 0
-        usage_text = self._usage_text(used, display_total) + suffix
-        denominator = max(1, display_total)
-        used_bar_len = int(bar_width * used / denominator)
-        bar_str = "█" * used_bar_len + "░" * (bar_width - used_bar_len)
-
-        if bar_width < 1:
-            _, width = self.stdscr.getmaxyx()
-            text = f"{label} {usage_text}"
-            safe_addstr(self.stdscr, bar_y, 1, text[: max(0, width - 2)], curses.color_pair(PAIR_NORMAL))
-            return
-
-        cur_x = 1
-        safe_addstr(self.stdscr, bar_y, cur_x, label.ljust(label_w), curses.color_pair(PAIR_NORMAL))
-        cur_x += label_w + 1
-        safe_addstr(self.stdscr, bar_y, cur_x, bar_str[:bar_width], bar_color)
-        cur_x += len(bar_str[:bar_width]) + 1
-        safe_addstr(self.stdscr, bar_y, cur_x, usage_text, curses.color_pair(PAIR_NORMAL))
-
-    def draw_gpu_usage(self):
-        """Draw the allocation GPU bar and, below it, the queue occupancy bar.
-
-        Both bars share a label width and bar width so they line up, with one
-        empty line between them. The queue bar (cfg.queue_name) is omitted when
-        no queue is configured.
-        """
-        height, width = self.stdscr.getmaxyx()
-        if height < 7 or width < 20:
-            return
-        alloc_label = self.state.allocation_name or "allocation"
-        queue_name = getattr(cfg, "queue_name", None)
-        queue_label = f"{queue_name} (queue)" if queue_name else None
-        occ = self.state.queue_occupancy if queue_label else None
-
-        # Shared geometry so both rows align (start of bar and of usage text).
-        labels = [alloc_label] + ([queue_label] if queue_label else [])
-        label_w = max(len(label) for label in labels)
-        usage_w = len("0 / 0 GPUs Used")
-        if self.state.gpu_total:
-            usage_w = max(
-                usage_w,
-                len(self._usage_text(self.state.gpu_used, self.state.gpu_total))
-            )
-        if occ:
-            queue_usage = self._usage_text(occ["used"], occ["total"])
-            breakdown = [
-                f"jobs {occ.get('jobs_used', 0)}",
-                f"jupyter {occ.get('jupyter_used', 0)}",
-            ]
-            if occ.get("reclaimable"):
-                breakdown.append(f"shared {occ['reclaimable']}")
-            queue_usage += f" ({', '.join(breakdown)})"
-            usage_w = max(usage_w, len(queue_usage))
-        bar_width = max(0, min(width - 4 - label_w - usage_w, 80))
-
-        dots = "." * (int(time.time() * 1.2) % 4)
-
-        # Allocation bar (row 3).
-        if self.state.gpu_total == 0:
-            self.stdscr.addstr(3, 1, ("Fetching gpus info" + dots)[: width - 2], curses.color_pair(PAIR_NORMAL))
-        else:
-            self._draw_gpu_bar(
-                3, alloc_label, label_w, self.state.gpu_used, self.state.gpu_total,
-                bar_width, curses.color_pair(PAIR_SUCCESS)
-            )
-
-        # Empty line (row 4), the queue occupancy bar (row 5), empty line (row 6).
-        if not queue_label:
-            return
-        if occ:
-            self._draw_gpu_bar(
-                5, queue_label, label_w, occ["used"], occ["total"],
-                bar_width, curses.color_pair(PAIR_RUNNING),
-                f" ({', '.join(breakdown)})"
-            )
-        else:
-            text = f"Fetching {queue_name} queue usage"
-            self.stdscr.addstr(5, 1, (text + dots)[: width - 2], curses.color_pair(PAIR_NORMAL))
-
-    def set_notice(self, text, seconds=2.0):
-        """Show a transient message in the footer for ``seconds``."""
-        self.notice_text = text
-        self.notice_until = time.monotonic() + seconds
-
     def copy_job_name_at(self, x, y):
-        """Copy the job name under a left-click at screen coords (x, y).
-
-        Uses the layout recorded by the last draw_job_list call: the click
-        has to land inside the Job Name column of a drawn job row.
-        """
-        win_y, win_x = self.jobs_window.getbegyx()
-        col = x - win_x
-        row = y - win_y
-        if not 0 <= col < self.job_name_col_width:
+        """Copy the job name under a left-click at screen coords (x, y)."""
+        job_name = self.screen.job_name_at(x, y)
+        if not job_name:
             return
-        for job_name, first_row, last_row in self.job_row_spans:
-            if first_row <= row <= last_row and job_name:
-                if copy_to_clipboard(str(job_name)):
-                    self.set_notice(f"Copied: {job_name}")
-                else:
-                    self.set_notice("Copy failed: no clipboard terminal")
-                self.draw_main_screen()
-                return
-
-    def draw_main_screen(self, flush=True):
-        """Draw the main screen with job list."""
-        with self.screen_lock:
-            self.stdscr.erase()
-            self.jobs_window.erase()
-            self.draw_header()
-            self.draw_gpu_usage()
-            node_states = self.state.nodes_states(self.expanded_job_names)
-            self.job_name_col_width, self.job_row_spans = draw_job_list(
-                self.jobs_window,
-                self.jobs_data,
-                self.selected_job,
-                self.expanded_job_names,
-                node_states,
-                columns=self.visible_columns
-            )
-            self.draw_footer()
-
-            self.stdscr.noutrefresh()
-            self.jobs_window.noutrefresh()
-            if flush:
-                curses.doupdate()
+        if copy_to_clipboard(str(job_name)):
+            self.screen.set_notice(f"Copied: {job_name}")
+        else:
+            self.screen.set_notice("Copy failed: no clipboard terminal")
+        self.draw_main_screen()
 
     def handle_search(self):
         """Handle search input."""
@@ -710,13 +452,7 @@ class JobMonitor:
             self._visible_jobs(query=query)
             self.draw_main_screen()
 
-            # Draw prompt over footer
-            prompt = f"Filter: {query}"
-            with self.screen_lock:
-                self.stdscr.move(self.height - 1, 0)
-                self.stdscr.clrtoeol()
-                self.stdscr.addstr(self.height - 1, 0, prompt, curses.color_pair(PAIR_INFO))
-                self.stdscr.refresh()
+            self.screen.draw_search_prompt(query)
 
             key = self.stdscr.getch()
 
@@ -743,7 +479,7 @@ class JobMonitor:
         curses.curs_set(0)  # Hide cursor
         # Type out the header suffix in parallel; the fetch/render loop starts
         # immediately and is never blocked by the animation.
-        animation = threading.Thread(target=self.animate_header, daemon=True)
+        animation = threading.Thread(target=self.screen.animate_header, daemon=True)
         animation.start()
         restore_poll_mode(self.stdscr)
 
@@ -766,7 +502,7 @@ class JobMonitor:
             # Stop the startup animation before curses teardown; otherwise a
             # quit within the ~2.4s animation window lets the thread draw to a
             # destroyed screen.
-            self.header_animation_stop = True
+            self.screen.header_animation_stop = True
             animation.join(timeout=0.5)
 
     def _main_loop(self):
@@ -808,7 +544,7 @@ class JobMonitor:
                             if self._switch_view(dest) == "quit":
                                 break
                         elif dest is None:
-                            action = hint_at(self.footer_hint_spans, click_x)
+                            action = self.screen.hint_action_at(click_x)
                             if action is not None:
                                 curses.ungetch(FOOTER_HINT_KEYS[action])
                     else:
@@ -846,8 +582,7 @@ class JobMonitor:
                 self.open_filter_menu()
                 restore_poll_mode(self.stdscr)
             elif key == curses.KEY_RESIZE:
-                self.height, self.width = self.stdscr.getmaxyx()
-                self.resize_jobs_window()
+                self.screen.resize()
                 self.draw_main_screen()
 
 

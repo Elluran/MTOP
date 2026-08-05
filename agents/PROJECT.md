@@ -42,7 +42,7 @@ mtop/
 ├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name, sort_column + sort_descending, visible columns, enabled tabs, ignore_proxy (+ optional shared_queue, gpu_per_node, workspace_ns, ssh_dir)
 ├── creds.toml              # client_id, client_secret, workspace_api_key, workspace_id
 └── src/mtop/
-    ├── curses_app.py       # Main TUI loop (JobMonitor): view state, key/mouse dispatch, modals, tab routing, drawing
+    ├── curses_app.py       # Main TUI loop (JobMonitor): view state, key/mouse dispatch, modals, tab routing, startup prompts
     ├── job_state.py        # JobState: everything fetched from the API (jobs, allocation name, GPU numbers, per-job nodes) + one refresh() round; no curses
     ├── job_filters.py      # Pure job filter/search/sort helpers + SORT_KEYS (no curses, no network)
     ├── clipboard.py        # OSC 52 clipboard copy (click-to-copy)
@@ -62,6 +62,7 @@ mtop/
     └── ui/                 # Curses UI components
         ├── constants.py    # Named color pairs, key codes (Esc/Ctrl+C/Enter), poll timeout
         ├── draw_utils.py   # safe_addstr (clipping, never raises) + restore_poll_mode helper
+        ├── main_screen.py  # Jobs view rendering (MainScreen): header + typing animation, GPU bars, job window, footer, click hit-testing; drawn from a ``MainFrame`` snapshot
         ├── job_list.py     # Renders the scrollable job table; returns row spans for click hit-testing
         ├── mouse.py        # Mouse wheel + click helpers (incl. screen→window coord translation)
         ├── action_menu.py  # Per-job action menu and stop confirmation (both clickable)
