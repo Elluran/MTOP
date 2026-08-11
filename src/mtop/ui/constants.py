@@ -1,7 +1,7 @@
 """Shared UI constants: named color pairs, key codes, and timing.
 
 Color pair numbers are allocated in one place so screens can't drift apart:
-pairs 1-7 are the shared palette initialized by ``setup_colors``; the tags
+pairs 1-8 are the shared palette initialized by ``setup_colors``; the tags
 screen's share-bar segments start at ``SEGMENT_PAIR_BASE``.
 """
 
@@ -13,6 +13,11 @@ PAIR_SUCCESS = 4
 PAIR_ERROR = 5
 PAIR_INFO = 6
 PAIR_RUNNING = 7
+PAIR_WARNING = 8
+
+# xterm-256 "orange"; only usable when the terminal reports 256 colors, so
+# setup_colors falls back to yellow on 8-color terminals.
+COLOR_ORANGE = 208
 
 # First color pair reserved for the tags screen's share-bar segments.
 SEGMENT_PAIR_BASE = 16

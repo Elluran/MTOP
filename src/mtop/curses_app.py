@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import threading
+from contextlib import suppress
 
 from mtop.clipboard import copy_to_clipboard
 from mtop.cloud import allocations, nodes
@@ -26,6 +27,7 @@ from mtop.job_filters import (
 from mtop.job_state import JobState
 from mtop.ui.action_menu import show_action_menu
 from mtop.ui.constants import (
+    COLOR_ORANGE,
     KEY_CTRL_C,
     KEY_ENTER_CHARS,
     KEY_ESC,
@@ -36,6 +38,7 @@ from mtop.ui.constants import (
     PAIR_RUNNING,
     PAIR_SELECTED,
     PAIR_SUCCESS,
+    PAIR_WARNING,
 )
 from mtop.ui.draw_utils import restore_poll_mode
 from mtop.ui.free_nodes_screen import show_free_nodes_screen
@@ -49,6 +52,7 @@ from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.tabs import tab_at, tab_enabled, tab_for_number
 from mtop.ui.tags_screen import show_tags_screen
 from mtop.ui.workspace_menu import WORKSPACES, show_workspace_menu
+from mtop.version_check import notify_if_outdated
 
 from .config import CREDS_MISSING_MSG
 from .config import config as cfg
@@ -58,6 +62,9 @@ logging.basicConfig(filename="debug.log", level=logging.INFO)
 # Footer hint actions mapped to the keypress that triggers them, so a mouse
 # click on a hint can be dispatched through the normal key handling.
 NO_SORT_LABEL = "None"
+
+# How long the "a newer version is on master" footer notice stays up.
+UPDATE_NOTICE_SECONDS = 5.0
 
 FOOTER_HINT_KEYS = {
     "filter": ord("\t"),
@@ -77,6 +84,9 @@ def setup_colors():
     curses.init_pair(PAIR_ERROR, curses.COLOR_RED, curses.COLOR_BLACK)
     curses.init_pair(PAIR_INFO, curses.COLOR_CYAN, curses.COLOR_BLACK)
     curses.init_pair(PAIR_RUNNING, curses.COLOR_BLUE, curses.COLOR_BLACK)
+    with suppress(curses.error, TypeError):
+        orange = COLOR_ORANGE if curses.COLORS >= 256 else curses.COLOR_YELLOW
+        curses.init_pair(PAIR_WARNING, orange, curses.COLOR_BLACK)
 
 
 class JobMonitor:
@@ -511,6 +521,9 @@ class JobMonitor:
         # immediately and is never blocked by the animation.
         animation = threading.Thread(target=self.screen.animate_header, daemon=True)
         animation.start()
+        # Also off the UI thread: the footer notice appears whenever the
+        # GitHub fetch returns, and never delays the first frame.
+        notify_if_outdated(self.screen, seconds=UPDATE_NOTICE_SECONDS)
         restore_poll_mode(self.stdscr)
 
         # Paint an initial frame (header, empty table, "fetching" bars, footer)

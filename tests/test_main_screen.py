@@ -10,6 +10,7 @@ from unittest import mock
 from helpers import all_tabs, make_mock_win, make_stdscr
 
 from mtop.ui import main_screen
+from mtop.ui.constants import PAIR_WARNING
 from mtop.ui.main_screen import MainFrame, MainScreen
 
 
@@ -135,6 +136,21 @@ class FooterTest(unittest.TestCase):
 
         screen.set_notice("Copied: job-a", seconds=0)
         self.assertGreater(len(self._hints(screen, _frame())), 1)
+
+    def test_notice_is_drawn_in_its_own_color(self, pair):
+        pair.side_effect = lambda number: number
+        screen = self._screen()
+        with all_tabs(), mock.patch.object(
+            main_screen, "draw_hints", return_value=[]
+        ) as draw_hints, mock.patch.object(
+            main_screen, "draw_job_list", return_value=(0, [], [])
+        ), mock.patch.object(main_screen.curses, "doupdate"):
+            screen.draw(_frame())
+            self.assertIsNone(draw_hints.call_args[0][5])
+
+            screen.set_notice("Update available", seconds=60, pair=PAIR_WARNING)
+            screen.draw(_frame())
+            self.assertEqual(draw_hints.call_args[0][5], PAIR_WARNING)
 
     def test_esc_hint_follows_the_search_state(self, _pair):
         screen = self._screen()

@@ -75,6 +75,7 @@ class _Notice:
 
     text: str | None = None
     until: float = 0.0
+    pair: int = PAIR_INFO
 
     def visible(self):
         return self.text if self.text and time.monotonic() < self.until else None
@@ -351,15 +352,17 @@ class MainScreen:
         # Hints fill the space between the tabs and the statuses.
         hint_x = tabs_end + 2
         hint_space = status_x - hint_x - 1
+        # A notice takes over the hint row, and keeps its own color.
+        attr = curses.color_pair(self._notice.pair) if self._notice.visible() else None
         self.footer_hint_spans = (
-            draw_hints(self.stdscr, row, hint_x, self._hint_segments(frame), hint_space)
+            draw_hints(self.stdscr, row, hint_x, self._hint_segments(frame), hint_space, attr)
             if hint_space > 0
             else []
         )
 
-    def set_notice(self, text, seconds=2.0):
+    def set_notice(self, text, seconds=2.0, pair=PAIR_INFO):
         """Show a transient message in the footer for ``seconds``."""
-        self._notice = _Notice(text, time.monotonic() + seconds)
+        self._notice = _Notice(text, time.monotonic() + seconds, pair)
 
     # --- click hit-testing ----------------------------------------------
 
