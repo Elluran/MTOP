@@ -157,14 +157,33 @@ def _filter_jupyter(rows, query, running_only, queue):
     return result
 
 
+def _visible_offset(selected, start_row, height):
+    """First row index drawn by the tables, given the selected one.
+
+    Both tables scroll by keeping the selected row on screen; the click
+    hit-testing below has to reproduce their arithmetic.
+    """
+    visible = max(1, height - start_row - 2)
+    return max(0, selected - visible + 1), visible
+
+
+def _row_at(click_y, selected, row_count, start_row, height):
+    """Index of the table row under a click at ``click_y``, else None."""
+    offset, visible = _visible_offset(selected, start_row, height)
+    line = click_y - start_row - 1
+    if not 0 <= line < visible:
+        return None
+    index = offset + line
+    return index if index < row_count else None
+
+
 def _draw_nodes(stdscr, rows, selected, start_row, width, height):
     header = (
         f"{'Node':<22} {'Queue':<18} {'Used':>7} {'Free':>7} "
         f"{'Eff':>7} {'Workloads':>9}"
     )
     stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER))
-    visible = max(1, height - start_row - 2)
-    offset = max(0, selected - visible + 1)
+    offset, visible = _visible_offset(selected, start_row, height)
     for index, row in enumerate(rows[offset : offset + visible], start=offset):
         used = f"{row['physical_used']}/{row['total']}"
         workload_count = str(len(row["workloads"]))
@@ -230,8 +249,7 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
         f"{'Owner':<{widths['Owner']}} {'Age':>{widths['Age']}}"
     )
     stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(PAIR_HEADER))
-    visible = max(1, height - start_row - 2)
-    offset = max(0, selected - visible + 1)
+    offset, visible = _visible_offset(selected, start_row, height)
     for index, row in enumerate(rows[offset : offset + visible], start=offset):
         description = row.get("description") or "MISSING"
         is_selected = index == selected
@@ -565,6 +583,24 @@ def show_resource_screen(
     restore_poll_mode(stdscr)
     load()
 
+    def open_selected():
+        """Open the details/actions modal for the selected row.
+
+        Reads ``mode``/``rows`` at call time, so it always acts on the table
+        the current loop iteration drew.
+        """
+        if not rows:
+            return
+        if mode == "nodes":
+            _show_node_details(stdscr, rows[selected[mode]])
+        else:
+            _show_jupyter_menu(
+                stdscr,
+                rows[selected[mode]],
+                on_action=lambda: load(force=True)
+            )
+        restore_poll_mode(stdscr)
+
     def draw_rows(rows, queue, pending):
         stdscr.erase()
         height, width = stdscr.getmaxyx()
@@ -732,16 +768,18 @@ def show_resource_screen(
                         action = hint_at(footer_spans, click_x)
                         if action is not None:
                             curses.ungetch(HINT_KEYS[action])
+                else:
+                    index = _row_at(
+                        click_y, selected[mode], len(rows), TABLE_TOP, height
+                    )
+                    if index is not None:
+                        # Clicking the already-selected row opens it.
+                        was_selected = index == selected[mode]
+                        selected[mode] = index
+                        if was_selected:
+                            open_selected()
         elif key in (*KEY_ENTER_CHARS, curses.KEY_ENTER) and rows:
-            if mode == "nodes":
-                _show_node_details(stdscr, rows[selected[mode]])
-            else:
-                _show_jupyter_menu(
-                    stdscr,
-                    rows[selected[mode]],
-                    on_action=lambda: load(force=True)
-                )
-                restore_poll_mode(stdscr)
+            open_selected()
         elif key == ord("<"):
             sort_gpu_desc = False
             selected[mode] = 0

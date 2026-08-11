@@ -62,7 +62,7 @@ class JobNameHitTestTest(unittest.TestCase):
         self.screen = _make_screen()
         self.screen.job_name_col_width = 20
         # Rows are in jobs_window coordinates; the window starts at y=7.
-        self.screen.job_row_spans = [("job-a", 1, 1), ("job-b", 2, 4)]
+        self.screen.job_row_spans = [(0, "job-a", 1, 1), (1, "job-b", 2, 4)]
 
     def test_click_inside_the_name_column_finds_the_row(self):
         self.assertEqual(self.screen.job_name_at(0, 8), "job-a")
@@ -81,9 +81,28 @@ class JobNameHitTestTest(unittest.TestCase):
     def test_window_offset_is_subtracted(self):
         screen = _make_screen(win_y=3, win_x=10)
         screen.job_name_col_width = 5
-        screen.job_row_spans = [("job-a", 0, 0)]
+        screen.job_row_spans = [(0, "job-a", 0, 0)]
         self.assertEqual(screen.job_name_at(12, 3), "job-a")
         self.assertIsNone(screen.job_name_at(2, 3))
+
+
+class JobRowHitTestTest(unittest.TestCase):
+    def setUp(self):
+        self.screen = _make_screen()
+        self.screen.job_name_col_width = 20
+        # Rows are in jobs_window coordinates; the window starts at y=7.
+        self.screen.job_row_spans = [(3, "job-a", 1, 1), (4, "job-b", 2, 4)]
+
+    def test_any_column_of_a_row_selects_it(self):
+        self.assertEqual(self.screen.job_row_at(0, 8), 3)
+        self.assertEqual(self.screen.job_row_at(99, 9), 4)
+
+    def test_continuation_rows_belong_to_their_job(self):
+        self.assertEqual(self.screen.job_row_at(5, 11), 4)
+
+    def test_click_outside_any_drawn_row_is_ignored(self):
+        self.assertIsNone(self.screen.job_row_at(0, 7))
+        self.assertIsNone(self.screen.job_row_at(0, 99))
 
 
 class ColumnHeaderHitTestTest(unittest.TestCase):

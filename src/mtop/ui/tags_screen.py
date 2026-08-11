@@ -389,6 +389,31 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                     items.append(("job", row, job))
         return items
 
+    def activate(item):
+        """Expand/collapse a tag row, or open the action menu of a job row."""
+        kind, row, job = item
+        if kind == "tag":
+            tag = row["tag"]
+            if tag in expanded_tags:
+                expanded_tags.discard(tag)
+            else:
+                expanded_tags.add(tag)
+        elif job.get("job_name"):
+            job_name = job["job_name"]
+            schedule_nodes_fetch(job_name)
+
+            def nodes_state(name=job_name):
+                with job_nodes_lock:
+                    return dict(job_nodes_cache.get(name) or {})
+
+            show_action_menu(
+                row["job_list"],
+                row["job_list"].index(job),
+                stdscr,
+                nodes_state=nodes_state
+            )
+            restore_poll_mode(stdscr)
+
     def draw():
         nonlocal scroll, selected
         stdscr.erase()
@@ -615,14 +640,13 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
                 else:
                     index = click_y - 8 + scroll
                     if 0 <= index < len(items):
+                        # A tag expands on any click; a job row opens its menu
+                        # only once selected, so a click can't fire an action
+                        # the user was only aiming to highlight.
+                        was_selected = index == selected
                         selected = index
-                        kind, row, _ = items[index]
-                        if kind == "tag":
-                            tag = row["tag"]
-                            if tag in expanded_tags:
-                                expanded_tags.discard(tag)
-                            else:
-                                expanded_tags.add(tag)
+                        if was_selected or items[index][0] == "tag":
+                            activate(items[index])
             elif direction < 0 and selected > 0:
                 selected -= 1
             elif direction > 0 and selected < len(items) - 1:
@@ -640,28 +664,7 @@ def show_tags_screen(stdscr, allocation_name=None, initial_queues=None,
         elif key == curses.KEY_END:
             selected = max(0, len(items) - 1)
         elif key in (*KEY_ENTER_CHARS, curses.KEY_ENTER) and items:
-            kind, row, job = items[selected]
-            if kind == "tag":
-                tag = row["tag"]
-                if tag in expanded_tags:
-                    expanded_tags.discard(tag)
-                else:
-                    expanded_tags.add(tag)
-            elif job.get("job_name"):
-                job_name = job["job_name"]
-                schedule_nodes_fetch(job_name)
-
-                def nodes_state(name=job_name):
-                    with job_nodes_lock:
-                        return dict(job_nodes_cache.get(name) or {})
-
-                show_action_menu(
-                    row["job_list"],
-                    row["job_list"].index(job),
-                    stdscr,
-                    nodes_state=nodes_state
-                )
-                restore_poll_mode(stdscr)
+            activate(items[selected])
         elif key in (ord("t"), ord("T")):
             capacity_mode = not capacity_mode
             if capacity_mode:

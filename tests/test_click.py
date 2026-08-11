@@ -265,5 +265,59 @@ class ConfirmationDialogClickTest(unittest.TestCase):
             self.assertFalse(am.show_confirmation_dialog(make_stdscr(), "job-1"))
 
 
+class JobRowClickTest(unittest.TestCase):
+    """A click selects a job row; clicking the selected one opens its menu."""
+
+    def setUp(self):
+        import mtop.curses_app as app_mod
+
+        self.app_mod = app_mod
+        with (
+            mock.patch.object(app_mod, "setup_colors"),
+            mock.patch.object(app_mod.curses, "newwin"),
+        ):
+            self.monitor = app_mod.JobMonitor(make_stdscr())
+        self.monitor.jobs_data = [
+            {"job_name": "job-a"}, {"job_name": "job-b"}, {"job_name": "job-c"}
+        ]
+        self.monitor.screen = MagicMock()
+        self.monitor.screen.job_row_at.return_value = 2
+        self.monitor.screen.job_name_at.return_value = None
+
+    def click(self):
+        with mock.patch.object(self.app_mod, "show_action_menu") as menu:
+            self.monitor.click_job_row_at(5, 9)
+        return menu
+
+    def test_click_on_an_unselected_row_only_selects_it(self):
+        menu = self.click()
+        self.assertEqual(self.monitor.selected_job, 2)
+        menu.assert_not_called()
+
+    def test_click_on_the_selected_row_opens_its_menu(self):
+        self.monitor.selected_job = 2
+        menu = self.click()
+        self.assertEqual(self.monitor.selected_job, 2)
+        self.assertEqual(menu.call_args[0][1], 2)
+
+    def test_second_click_on_the_same_row_opens_it(self):
+        self.click().assert_not_called()
+        self.assertEqual(self.click().call_args[0][1], 2)
+
+    def test_click_outside_any_row_changes_nothing(self):
+        self.monitor.screen.job_row_at.return_value = None
+        menu = self.click()
+        self.assertEqual(self.monitor.selected_job, 0)
+        menu.assert_not_called()
+
+    def test_click_on_the_name_column_still_copies(self):
+        self.monitor.screen.job_name_at.return_value = "job-c"
+        with mock.patch.object(
+            self.app_mod, "copy_to_clipboard", return_value=True
+        ) as copy:
+            self.monitor.click_job_row_at(5, 9)
+        copy.assert_called_once_with("job-c")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -366,6 +366,22 @@ class MainScreen:
 
     # --- click hit-testing ----------------------------------------------
 
+    def job_row_at(self, x, y):
+        """Index of the job row under a click at screen coords (x, y), else None.
+
+        Uses the row spans recorded by the last draw; any column counts, and a
+        multi-line row (wrapped text or expanded nodes) matches on every line.
+        """
+        win_y, win_x = self.jobs_window.getbegyx()
+        col = x - win_x
+        row = y - win_y
+        if col < 0:
+            return None
+        for job_idx, _, first_row, last_row in self.job_row_spans:
+            if first_row <= row <= last_row:
+                return job_idx
+        return None
+
     def job_name_at(self, x, y):
         """Job name under a left-click at screen coords (x, y), else None.
 
@@ -377,7 +393,7 @@ class MainScreen:
         row = y - win_y
         if not 0 <= col < self.job_name_col_width:
             return None
-        for job_name, first_row, last_row in self.job_row_spans:
+        for _, job_name, first_row, last_row in self.job_row_spans:
             if first_row <= row <= last_row and job_name:
                 return job_name
         return None

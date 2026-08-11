@@ -468,8 +468,46 @@ class JobMonitor:
         self.draw_main_screen()
         return True
 
+    def open_action_menu(self):
+        """Open the per-job action menu for the selected job."""
+        if not self.jobs_data:
+            return
+        job_name = self.jobs_data[self.selected_job].get("job_name")
+        if job_name:
+            self.state.schedule_job_nodes_fetch(job_name)
+
+        def nodes_state(name=job_name):
+            return self.state.nodes_state(name)
+
+        show_action_menu(
+            self.jobs_data,
+            self.selected_job,
+            self.stdscr,
+            nodes_state=nodes_state
+        )
+        restore_poll_mode(self.stdscr)
+
+    def click_job_row_at(self, x, y):
+        """Select the job row under a click; clicking the selected one opens it.
+
+        A click on the Job Name cell also copies the name (click-to-copy).
+        """
+        job_idx = self.screen.job_row_at(x, y)
+        if job_idx is None:
+            return
+        was_selected = job_idx == self.selected_job
+        self.selected_job = job_idx
+        self.copy_job_name_at(x, y)
+        if was_selected:
+            self.open_action_menu()
+        else:
+            self.draw_main_screen()
+
     def copy_job_name_at(self, x, y):
-        """Copy the job name under a left-click at screen coords (x, y)."""
+        """Copy the job name under a left-click at screen coords (x, y).
+
+        Leaves redrawing (which shows the notice) to the caller.
+        """
         job_name = self.screen.job_name_at(x, y)
         if not job_name:
             return
@@ -477,7 +515,6 @@ class JobMonitor:
             self.screen.set_notice(f"Copied: {job_name}")
         else:
             self.screen.set_notice("Copy failed: no clipboard terminal")
-        self.draw_main_screen()
 
     def handle_search(self):
         """Handle search input."""
@@ -591,22 +628,9 @@ class JobMonitor:
                             if action is not None:
                                 curses.ungetch(FOOTER_HINT_KEYS[action])
                     elif not self.sort_by_column_at(click_x, click_y):
-                        self.copy_job_name_at(click_x, click_y)
-            elif key in (ord("\n"), curses.KEY_ENTER) and self.jobs_data:
-                job_name = self.jobs_data[self.selected_job].get("job_name")
-                if job_name:
-                    self.state.schedule_job_nodes_fetch(job_name)
-
-                def nodes_state(name=job_name):
-                    return self.state.nodes_state(name)
-
-                show_action_menu(
-                    self.jobs_data,
-                    self.selected_job,
-                    self.stdscr,
-                    nodes_state=nodes_state
-                )
-                restore_poll_mode(self.stdscr)
+                        self.click_job_row_at(click_x, click_y)
+            elif key in (ord("\n"), curses.KEY_ENTER):
+                self.open_action_menu()
             elif key in (ord("n"), ord("N")):
                 self.toggle_job_nodes()
             elif key in (ord("s"), ord("S")):

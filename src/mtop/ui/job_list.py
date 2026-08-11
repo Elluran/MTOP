@@ -292,8 +292,8 @@ def draw_job_list(
     ``sort_column`` marks that header with an ascending/descending arrow.
 
     Returns ``(name_col_width, spans, header_spans)`` for mouse hit-testing:
-    ``spans`` is a list of ``(job_name, first_row, last_row)`` in window
-    coordinates, one per drawn job; ``header_spans`` is
+    ``spans`` is a list of ``(job_index, job_name, first_row, last_row)`` in
+    window coordinates, one per drawn job; ``header_spans`` is
     ``(header, row, start_x, end_x)`` per column header; and
     ``name_col_width`` is the width of the Job Name column (which starts at
     x=0), 0 when Job Name is hidden.
@@ -555,6 +555,7 @@ def draw_job_list(
         if total_lines != 0:
             spans.append(
                 (
+                    job_idx,
                     jobs_data[job_idx].get("job_name"),
                     job_top,
                     job_top + total_lines - 1

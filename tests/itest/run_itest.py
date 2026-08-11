@@ -59,6 +59,13 @@ def click_at(delay, x, y):
     return actions
 
 
+def two_clicks_at(delay, x, y):
+    """Two separate clicks on the same cell: select, then open."""
+    second = click(x, y)
+    second[0] = (0.6, second[0][1])
+    return click_at(delay, x, y) + second
+
+
 def run_mode(mode, actions, rows=24, cols=80, timeout=20):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -145,6 +152,32 @@ def main():
     check(
         "main: hint click opens filter menu",
         result and result["menus"] == ["open_filter_menu"],
+        f"menus={result and result['menus']}",
+    )
+    if rc != 0:
+        print(output.decode(errors="replace")[-2000:])
+
+    # --- main view: a click selects a job row, clicking it again opens it ---
+    # Rows are drawn at screen rows 10 and 12 (separated by a rule); the first
+    # one is selected on startup, so the checks below click the second.
+    rc, result, output = run_mode(
+        "main",
+        click_at(2.0, 5, 12) + [(1.0, b"\x03")],
+        cols=160,
+    )
+    check(
+        "main: first click on a job row opens nothing",
+        result and result["menus"] == [],
+        f"menus={result and result['menus']}",
+    )
+    rc, result, output = run_mode(
+        "main",
+        two_clicks_at(2.0, 5, 12) + [(1.0, b"\x03")],
+        cols=160,
+    )
+    check(
+        "main: second click on a job row opens the action menu",
+        result and result["menus"] == ["open_action_menu"],
         f"menus={result and result['menus']}",
     )
     if rc != 0:

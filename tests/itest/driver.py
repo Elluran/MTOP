@@ -28,24 +28,29 @@ import mtop.curses_app as app_mod
 import mtop.job_state as state_mod
 from mtop.config import config as cfg
 
+
+def _demo_job(index):
+    return {
+        "job_name": f"demo-job-{index}",
+        "status": "Running",
+        "job_desc": "demo",
+        # Distinct creation times so the sort (whatever config.toml asks for)
+        # puts the rows in a deterministic order.
+        "created_dt": f"2026-07-2{7 - index} 00:00:00",
+        "gpu_count": 8,
+        "try_count": 3,
+        "instance_type": "1xh100",
+        "duration": "10s",
+        "queue_name": cfg.queue_name,
+    }
+
+
 # --- stub the cloud layer so nothing touches the network ---
 # The fetching lives in mtop.job_state, so the function stubs go there; the
 # allocations/nodes stubs below patch the shared module objects themselves.
-state_mod.list_jobs = lambda **kw: {
-    "jobs": [
-        {
-            "job_name": "demo-job-1",
-            "status": "Running",
-            "job_desc": "demo",
-            "created_dt": "2026-07-26 00:00:00",
-            "gpu_count": 8,
-            "try_count": 3,
-            "instance_type": "1xh100",
-            "duration": "10s",
-            "queue_name": cfg.queue_name,
-        }
-    ]
-}
+# Two jobs, because the click-to-select checks need a row that is *not* the
+# one selected on startup.
+state_mod.list_jobs = lambda **kw: {"jobs": [_demo_job(1), _demo_job(2)]}
 state_mod.get_job_gpu_utilization = lambda jobs: {}
 state_mod.is_gpu_util_loading = lambda: False
 state_mod.enrich_job_priorities = lambda jobs: None
@@ -55,6 +60,9 @@ app_mod.allocations.list_allocations = lambda: [
 ]
 app_mod.allocations.get_allocation_status = lambda: None
 app_mod.nodes.get_queue_occupancy = lambda: None
+# The update check hits GitHub, and its footer notice would hide the clickable
+# hints for its first few seconds.
+app_mod.notify_if_outdated = lambda screen, seconds=0: None
 
 
 def _record_switch(self, target):
@@ -106,7 +114,13 @@ def _setup_colors():
 def main_view(stdscr):
     _instrument_mouse()
     app_mod.JobMonitor._switch_view = _record_switch
-    for name in ("open_filter_menu", "open_sort_menu", "open_columns_menu", "handle_search"):
+    for name in (
+        "open_filter_menu",
+        "open_sort_menu",
+        "open_columns_menu",
+        "open_action_menu",
+        "handle_search",
+    ):
         setattr(app_mod.JobMonitor, name, _recorder(name))
     app_mod.enable_mouse()
     app_mod.JobMonitor(stdscr).run()
