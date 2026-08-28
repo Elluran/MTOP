@@ -314,9 +314,17 @@ def delete_job(
         elif response.status_code == 422:
             return {"detail": data.get("detail"), "status_code": 422}
         else:
+            message = (
+                data.get("error_message")
+                or data.get("detail")
+                or data.get("message")
+                or f"HTTP {response.status_code}"
+            )
+            if isinstance(message, (list, dict)):
+                message = str(message)
             return {
-                "error_code": -1,
-                "error_message": "Unexpected response from server.",
+                "error_code": data.get("error_code", -1),
+                "error_message": message,
                 "status_code": response.status_code,
             }
 

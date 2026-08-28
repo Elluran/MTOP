@@ -18,7 +18,7 @@ from mtop.cloud.jobs import (
 )
 from mtop.cloud.monitoring import apply_display_status, get_job_gpu_utilization
 from mtop.config import config as cfg
-from mtop.ui.job_list import format_created_dt, priority_symbol, seconds_to_dhm
+from mtop.ui.job_list import format_created_dt, priority_symbol
 
 ACTIVE = ("Running", "Pending", "InQueue", "Starting")
 PAGE = 8
@@ -124,7 +124,6 @@ def format_job(job: dict, nodes_list: list[str] | None = None) -> str:
         f"{status} · P{_prio(job)} · {job.get('queue_name') or '?'}",
         f"GPU {job.get('gpu_count') or 0} · util {util_s} · {job.get('instance_type') or '?'}",
         f"created {format_created_dt(job.get('created_dt') or '')}",
-        f"duration {seconds_to_dhm(job.get('duration') or '')}",
     ]
     desc = (job.get("job_desc") or "").strip()
     if desc:
@@ -171,23 +170,12 @@ def _queue_occ():
     if not queue_name or not cfg.allocation_id:
         return None
     snapshot = nodes.get_cluster_snapshot(
-        queue_names={queue_name, getattr(cfg, "shared_queue", "shared")}
+        queue_names=nodes.occupancy_queue_names(queue_name)
     )
     rows = [row for row in snapshot["nodes"] if row["queue"] == queue_name]
     if not rows and snapshot.get("error"):
         return None
-    workloads = [
-        w for row in rows for w in row["workloads"] if w["queue"] == queue_name
-    ]
-    return {
-        "queue": queue_name,
-        "used": sum(r["physical_used"] for r in rows),
-        "total": sum(r["total"] for r in rows),
-        "reclaimable": sum(r["reclaimable"] for r in rows),
-        "jobs_used": sum(w["gpu"] for w in workloads if w["kind"] == "Job"),
-        "jupyter_used": sum(w["gpu"] for w in workloads if w["kind"] == "Jupyter"),
-        "nodes": len(rows),
-    }
+    return nodes.occupancy_from_rows(rows, queue_name)
 
 
 def gpus_text() -> str:
@@ -211,10 +199,52 @@ def gpus_text() -> str:
     return "\n".join(lines)
 
 
+def _job_owner_maps() -> tuple[dict[str, str], dict[str, str]]:
+    response = list_jobs(
+        cfg.workspace_api_key,
+        cfg.workspace_id,
+        region=cfg.region or "DGX2-MT",
+        allocation_name=_alloc_name(),
+        status=["Running", "Pending", "Starting"],
+    )
+    jobs, _ = jobs_from_list_response(response)
+    labels = {
+        job.get("job_name"): job.get("job_desc") or ""
+        for job in jobs
+        if job.get("job_name")
+    }
+    authors = {
+        job.get("job_name"): job.get("job_author")
+        for job in jobs
+        if job.get("job_name")
+    }
+    return labels, authors
+
+
+def _with_job_owners(rows: list[dict]) -> list[dict]:
+    labels, authors = _job_owner_maps()
+    if not labels and not authors:
+        return rows
+    result = []
+    for row in rows:
+        workloads = []
+        for item in row.get("workloads") or []:
+            item = dict(item)
+            if item.get("kind") == "Job":
+                item["user"] = nodes.owner_label(
+                    item,
+                    description=labels.get(item.get("task")) or item.get("description") or "",
+                    author=authors.get(item.get("task")),
+                )
+            workloads.append(item)
+        result.append(dict(row, workloads=workloads))
+    return result
+
+
 def nodes_text(filt: str = "all") -> str:
     q = cfg.queue_name
     snap = nodes.get_cluster_snapshot(
-        queue_names={q, getattr(cfg, "shared_queue", "shared")} if q else None
+        queue_names=nodes.occupancy_queue_names(q) if q else None
     )
     rows = [r for r in snap["nodes"] if not q or r["queue"] == q]
     if filt == "free":
@@ -225,11 +255,20 @@ def nodes_text(filt: str = "all") -> str:
         rows = [r for r in rows if r["physical_used"] >= r["total"] > 0]
     elif filt == "used":
         rows = [r for r in rows if r["physical_used"] > 0]
+    rows = _with_job_owners(rows)
     lines = [f"Nodes · {scope_line()} · {filt} · {len(rows)}"]
     for r in rows[:40]:
+        users = ",".join(
+            dict.fromkeys(
+                (w.get("user") or "—") for w in (r.get("workloads") or [])
+            )
+        )
+        extra = f" {users}" if users else ""
+        if r.get("external_gpu"):
+            extra += " +ext"
         lines.append(
             f"{r['node']:<22} {r['physical_used']:>2}/{r['total']:<2} "
-            f"eff {r['effective_free']:>2} {r['queue']}"
+            f"eff {r['effective_free']:>2} {r['queue']}{extra}"
         )
     if len(rows) > 40:
         lines.append(f"… +{len(rows) - 40}")
@@ -241,9 +280,18 @@ def nodes_text(filt: str = "all") -> str:
 def jupyter_rows(running_only: bool = True) -> list[dict]:
     q = cfg.queue_name
     snap = nodes.get_cluster_snapshot(
-        queue_names={q, getattr(cfg, "shared_queue", "shared")} if q else None
+        queue_names=nodes.occupancy_queue_names(q) if q else None
     )
-    rows = [w for w in snap["jupyter"] if not q or w.get("queue") == q]
+    owner_nodes = {
+        row["node"] for row in snap["nodes"] if not q or row["queue"] == q
+    }
+    rows = [
+        w
+        for w in snap["jupyter"]
+        if not q
+        or w.get("queue") == q
+        or (w.get("node") and w["node"] in owner_nodes)
+    ]
     if running_only:
         rows = [r for r in rows if (r.get("status") or "").lower() == "running"]
     rows.sort(key=lambda r: (r.get("task") or ""))
@@ -256,7 +304,8 @@ def format_jupyter(rows: list[dict]) -> str:
         desc = r.get("description") or "MISSING"
         lines.append(
             f"{i}. {r.get('status', '?'):<9} {r.get('gpu') or 0:>2}g "
-            f"{(r.get('task') or '?')[:28]} · {desc[:20]}"
+            f"{(r.get('task') or '?')[:24]} · {(r.get('user') or '—')[:18]} · "
+            f"{desc[:18]}"
         )
     if not rows:
         lines.append("пусто")
@@ -367,7 +416,6 @@ def job_row(job: dict) -> dict:
         "gpu": int(job.get("gpu_count") or 0),
         "util": round(util, 1) if isinstance(util, (int, float)) else None,
         "instance": job.get("instance_type") or "",
-        "duration": seconds_to_dhm(job.get("duration") or ""),
     }
 
 
@@ -401,7 +449,7 @@ def gpus_data() -> dict:
 def nodes_data(filt: str = "all") -> dict:
     q = cfg.queue_name
     snap = nodes.get_cluster_snapshot(
-        queue_names={q, getattr(cfg, "shared_queue", "shared")} if q else None
+        queue_names=nodes.occupancy_queue_names(q) if q else None
     )
     rows = [r for r in snap["nodes"] if not q or r["queue"] == q]
     if filt == "free":
@@ -412,6 +460,7 @@ def nodes_data(filt: str = "all") -> dict:
         rows = [r for r in rows if r["physical_used"] >= r["total"] > 0]
     elif filt == "used":
         rows = [r for r in rows if r["physical_used"] > 0]
+    rows = _with_job_owners(rows)
     return {
         "scope": scope_line(),
         "filter": filt,

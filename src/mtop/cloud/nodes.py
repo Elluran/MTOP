@@ -1,9 +1,9 @@
 """Allocation node / queue occupancy for the free-nodes report.
 
 Ports the logic of ``allocation_monitoring/free_nodes_report.py`` onto MTOP's
-cloud layer (shared auth + config). Occupancy of a node is counted ONLY by the
-tasks of our own queue: jobs from the ``shared`` queue are pre-empted
-automatically when the owner needs the node, so GPUs they hold count as free.
+cloud layer (shared auth + config). Occupancy of an owner-queue node counts
+every pod sitting on that node: own-queue jobs, Jupyter created in ``default``,
+and ``shared`` jobs (the last are still reclaimable / pre-emptible).
 
 The ``/allocations/{id}/nodes`` endpoint has a workspace-wide daily quota, so
 the report is fetched on demand (once per "Q" screen open) and the GPU-bar
@@ -128,6 +128,29 @@ def resume_notebook(
     return data if isinstance(data, dict) else {"ok": True}
 
 
+def overlay_queue_names() -> set[str]:
+    """Queues that do not own nodes but still place pods on owner nodes.
+
+    ``shared`` is pre-emptible. ``default`` is where Jupyter is often created;
+    those notebooks occupy owner-queue GPUs until paused.
+    """
+    names = set()
+    shared = getattr(cfg, "shared_queue", "shared")
+    if shared:
+        names.add(shared)
+    default_q = getattr(cfg, "default_queue", "default")
+    if default_q:
+        names.add(default_q)
+    return names
+
+
+def occupancy_queue_names(owner: str | None = None) -> set[str]:
+    names = overlay_queue_names()
+    if owner:
+        names.add(owner)
+    return names
+
+
 def queues_with_nodes(allocation_id: str) -> list[str]:
     """Queue names that own at least one node in the allocation.
 
@@ -158,14 +181,76 @@ def gpu_of(pod: dict) -> int:
 def task_name(pod: dict) -> str:
     """Human-readable task name.
 
-    Jobs already have a clean ``job_name`` (lm-mpi-job-<uuid>). Notebooks leave
-    ``job_name`` empty and use ``name`` = "<name>-0"; strip the replica suffix.
+    Jobs already have a clean ``job_name`` (lm-mpi-job-<uuid>). Notebook pods
+    append a k8s replica suffix ``-0``; strip only that, not trailing numbers
+    that are part of the notebook name (``sinta-full-duplex-sr008-5``).
     """
     jn = pod.get("job_name")
     if jn:
         return jn
     name = pod.get("name") or ""
-    return re.sub(r"-\d+$", "", name)
+    if name.endswith("-0"):
+        return name[:-2]
+    return name
+
+
+_NA_OWNERS = {"", "n/a", "na", "none", "null", "-", "—"}
+_DESC_LOGIN = re.compile(
+    r"^\s*\|?\s*[A-Za-z0-9._-]+\s*\|\s*([A-Za-z][A-Za-z0-9._-]{1,64})\s*\|"
+)
+
+
+def _clean_owner(value) -> str:
+    text = str(value or "").strip()
+    return "" if not text or text.lower() in _NA_OWNERS else text
+
+
+def login_from_description(description: str | None) -> str:
+    """Team descriptions look like ``RNDWAVE | login | rest`` or ``| TEAM | login |``."""
+    match = _DESC_LOGIN.search(description or "")
+    return match.group(1) if match else ""
+
+
+def _same_person(login: str, email: str) -> bool:
+    local = email.split("@", 1)[0].lower()
+    login = login.lower()
+    if login == local:
+        return True
+
+    def compact(value: str) -> str:
+        return value.replace(".", "").replace("_", "").replace("-", "")
+
+    a, b = compact(login), compact(local)
+    return a in b or b in a
+
+
+def owner_label(
+    item: dict,
+    *,
+    description: str | None = None,
+    author: str | None = None,
+) -> str:
+    """Prefer the real owner, not the service account that submitted the pod.
+
+    Pod ``user_email`` is often the launcher (shared SA). Job descriptions carry
+    ``TEAM | login | ...``; ``job_author`` is the Cloud.ru owner when present.
+    """
+    author = _clean_owner(
+        author if author is not None else item.get("job_author") or item.get("author")
+    )
+    email = _clean_owner(item.get("user_email") or item.get("user"))
+    if description is None:
+        description = item.get("description") or item.get("job_desc") or ""
+    login = login_from_description(description)
+    if author and "@" in author:
+        return author
+    if login:
+        if email and _same_person(login, email):
+            return email
+        return login
+    if author:
+        return author
+    return email or "—"
 
 
 def _workload(item: dict, kind: str, queue_name: str) -> dict:
@@ -176,7 +261,7 @@ def _workload(item: dict, kind: str, queue_name: str) -> dict:
         "node": item.get("node_name"),
         "queue": item.get("queue_name") or queue_name,
         "gpu": gpu_of(item),
-        "user": item.get("user_email") or item.get("author") or "—",
+        "user": owner_label(item),
         "status": item.get("status") or "—",
         "description": (
             item.get("description")
@@ -210,13 +295,28 @@ def _workspace_notebook_workload(item: dict) -> dict:
         "node": None,
         "queue": item.get("queue_name") or "—",
         "gpu": 0,
-        "user": item.get("author") or "—",
+        "user": owner_label(item),
         "status": item.get("status") or "—",
         "description": item.get("description") or "",
         "instance_type": item.get("instanceType") or item.get("instance_type") or "—",
         "namespace": item.get("namespace") or getattr(cfg, "workspace_ns", None) or "",
         "created_at": created_at,
     }
+
+
+def _merge_notebook_metadata(item: dict, metadata: dict) -> dict:
+    """Copy description/author from workspace metadata without clobbering identity."""
+    if not metadata:
+        return item
+    merged = dict(item)
+    if metadata.get("description") and not merged.get("description"):
+        merged["description"] = metadata["description"]
+    if metadata.get("author") and not merged.get("author"):
+        merged["author"] = metadata["author"]
+    instance = metadata.get("instanceType") or metadata.get("instance_type")
+    if instance and merged.get("instance_type") in (None, "", "—"):
+        merged["instance_type"] = instance
+    return merged
 
 
 def _fetch_queue_inventory(
@@ -233,12 +333,10 @@ def _fetch_queue_inventory(
     notebook_by_name = notebook_by_name or {}
     enriched_notebooks = []
     for item in notebooks:
-        metadata = (
-            notebook_by_id.get(item.get("id"))
-            or notebook_by_name.get(task_name(item))
-            or {}
-        )
-        enriched_notebooks.append(dict(item, **metadata))
+        metadata = notebook_by_id.get(item.get("id") or item.get("uid")) or {}
+        if not metadata:
+            metadata = notebook_by_name.get(item.get("name") or "") or {}
+        enriched_notebooks.append(_merge_notebook_metadata(item, metadata))
     notebook_ids = {item.get("id") for item in notebooks if item.get("id")}
     workloads = [
         _workload(item, "Jupyter", queue_name)
@@ -291,7 +389,7 @@ def get_cluster_snapshot(
             else:
                 capacity = dict(capacity, error=str(exc))
 
-    inventory_ttl = 5 if inventory and inventory.get("incomplete") else 20
+    inventory_ttl = 5 if inventory and inventory.get("incomplete") else 10
     if force or not inventory or now - inventory["updated_at"] >= inventory_ttl:
         try:
             queues = list_queues(cfg.allocation_id) or []
@@ -408,6 +506,7 @@ def get_cluster_snapshot(
             "node": name,
             "queue": (item.get("queue") or {}).get("name") or "—",
             "total": _node_total_gpu(item, fallback),
+            "allocated": _node_allocated_gpu(item),
             "physical_used": 0,
             "reclaimable": 0,
             "workloads": [],
@@ -423,6 +522,7 @@ def get_cluster_snapshot(
                 "node": name,
                 "queue": "—",
                 "total": fallback,
+                "allocated": 0,
                 "physical_used": 0,
                 "reclaimable": 0,
                 "workloads": [],
@@ -433,8 +533,17 @@ def get_cluster_snapshot(
         if workload["queue"] == getattr(cfg, "shared_queue", "shared"):
             node["reclaimable"] += workload["gpu"]
 
+    incomplete = bool(inventory.get("incomplete"))
     for node in nodes_by_name.values():
-        node["physical_used"] = min(node["physical_used"], node["total"])
+        pod_used = node["physical_used"]
+        allocated = int(node.get("allocated") or 0)
+        node["external_gpu"] = max(0, allocated - pod_used)
+        # Prefer live pods. ``allocated`` from /nodes is cached ~5 min and would
+        # keep the bar full after jobs stop; only use it when pod fetch failed.
+        if incomplete and allocated > pod_used:
+            node["physical_used"] = min(allocated, node["total"])
+        else:
+            node["physical_used"] = min(pod_used, node["total"])
         node["reclaimable"] = min(node["reclaimable"], node["physical_used"])
         node["physical_free"] = node["total"] - node["physical_used"]
         node["effective_free"] = (
@@ -572,6 +681,24 @@ def collect_free_nodes_report(
     }
 
 
+def _node_allocated_gpu(node: dict) -> int:
+    usage = node.get("resource_usage") or {}
+    allocated = usage.get("allocated")
+    if isinstance(allocated, dict) and allocated.get("gpu") is not None:
+        try:
+            return int(allocated.get("gpu") or 0)
+        except (TypeError, ValueError):
+            pass
+    try:
+        if usage.get("available") is None:
+            return 0
+        total = int((usage.get("total") or {}).get("gpu") or 0)
+        available = int((usage.get("available") or {}).get("gpu") or 0)
+        return max(0, total - available)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _node_total_gpu(node: dict, fallback: int) -> int:
     try:
         total = int(node["resource_usage"]["total"]["gpu"])
@@ -600,21 +727,24 @@ def get_queue_occupancy():
         return None
 
     snapshot = get_cluster_snapshot(
-        queue_names={
-            queue_name,
-            getattr(cfg, "shared_queue", "shared"),
-        }
+        queue_names=occupancy_queue_names(queue_name)
     )
     rows = [row for row in snapshot["nodes"] if row["queue"] == queue_name]
     if not rows and snapshot.get("error"):
         return None
-    workloads = [
-        workload
-        for row in rows
-        for workload in row["workloads"]
-        if workload["queue"] == queue_name
-    ]
-    return {
+    return occupancy_from_rows(rows, queue_name, snapshot)
+
+
+def occupancy_from_rows(rows: list, queue_name: str, snapshot: dict | None = None) -> dict:
+    """Occupancy of owner-queue nodes, including overlay pods (default Jupyter, shared).
+
+    ``jobs_used`` / ``jupyter_used`` / ``reclaimable`` are disjoint: shared-queue
+    pods are only in ``reclaimable``, so the three numbers sum to ``used``
+    (plus ``external`` when pods were missing).
+    """
+    shared = getattr(cfg, "shared_queue", "shared")
+    workloads = [workload for row in rows for workload in row["workloads"]]
+    result = {
         "queue": queue_name,
         "used": sum(r["physical_used"] for r in rows),
         "total": sum(r["total"] for r in rows),
@@ -622,17 +752,20 @@ def get_queue_occupancy():
         "jobs_used": sum(
             workload["gpu"]
             for workload in workloads
-            if workload["kind"] == "Job"
+            if workload["kind"] == "Job" and workload.get("queue") != shared
         ),
         "jupyter_used": sum(
             workload["gpu"]
             for workload in workloads
-            if workload["kind"] == "Jupyter"
+            if workload["kind"] == "Jupyter" and workload.get("queue") != shared
         ),
+        "external": sum(int(row.get("external_gpu") or 0) for row in rows),
         "nodes": len(rows),
-        "incomplete": bool(snapshot.get("incomplete")),
-        "updated_at": min(
-            snapshot["capacity_updated_at"],
-            snapshot["inventory_updated_at"],
-        ),
     }
+    if snapshot is not None:
+        result["incomplete"] = bool(snapshot.get("incomplete"))
+        result["updated_at"] = min(
+            snapshot.get("capacity_updated_at") or 0,
+            snapshot.get("inventory_updated_at") or 0,
+        )
+    return result

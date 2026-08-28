@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 
 from mtop.cloud import nodes
+from mtop.cloud.jobs import delete_job
 from mtop.config import config as cfg
 from mtop.text_utils import truncate_text, wrap_text
 from mtop.ui.action_menu import show_confirmation_dialog
@@ -24,6 +25,71 @@ def _age(value):
     if seconds < 86400:
         return f"{seconds // 3600}h"
     return f"{seconds // 86400}d"
+
+
+def _occupants(row):
+    users = []
+    seen = set()
+    for item in row.get("workloads") or []:
+        user = item.get("user") or "—"
+        if user not in seen:
+            seen.add(user)
+            users.append(user)
+    text = ",".join(users)
+    if row.get("external_gpu"):
+        text = f"{text},?" if text else "?"
+    return text
+
+
+def _is_foreign_workload(item, job_labels):
+    if item.get("kind") == "Job":
+        return item.get("task") not in job_labels
+    ours = getattr(cfg, "workspace_ns", None)
+    ns = item.get("namespace") or ""
+    return bool(ours and ns and ns != ours)
+
+
+def prepare_node_row(row, job_labels=None, job_authors=None):
+    """Keep every pod visible; mark jobs missing from our workspace list.
+
+    Job pod ``user_email`` is often the launcher, not the owner — replace it
+    with ``job_author`` / the login from the job description when we have it.
+    """
+    job_labels = dict(job_labels or {})
+    job_authors = dict(job_authors or {})
+    workloads = []
+    for item in row.get("workloads") or []:
+        item = dict(item)
+        if item.get("kind") == "Job":
+            label = job_labels.get(item.get("task"))
+            if label:
+                item["display_task"] = (
+                    f"{label} ({item['task']})"
+                    if label != item["task"]
+                    else item["task"]
+                )
+            description = (
+                label
+                if label and label != item.get("task")
+                else item.get("description")
+            )
+            item["user"] = nodes.owner_label(
+                item,
+                description=description or "",
+                author=job_authors.get(item.get("task")),
+            )
+        item["foreign"] = _is_foreign_workload(item, job_labels)
+        workloads.append(item)
+    return dict(row, workloads=workloads)
+
+
+def jupyter_visible(row, allowed_queues, owner_nodes):
+    if allowed_queues is None:
+        return True
+    if row.get("queue") in allowed_queues:
+        return True
+    node = row.get("node")
+    return bool(node and node in owner_nodes)
 
 
 def _updated_age(timestamp):
@@ -94,7 +160,7 @@ def _filter_nodes(rows, query, occupancy, kind, queue):
             [row["node"], row["queue"]]
             + [
                 f"{item.get('display_task', item['task'])} "
-                f"{item['user']} {item['kind']}"
+                f"{item['user']} {item['kind']} {item.get('queue', '')}"
                 for item in workloads
             ]
         ).lower()
@@ -152,9 +218,10 @@ def _draw_tabs(stdscr, mode, width):
 
 
 def _draw_nodes(stdscr, rows, selected, start_row, width, height):
+    who_w = max(12, width - 76)
     header = (
-        f"{'Node':<22} {'Queue':<18} {'Used':>7} {'Free':>7} "
-        f"{'Eff':>7} {'Workloads':>9}"
+        f"{'Node':<22} {'Queue':<16} {'Used':>7} {'Free':>5} "
+        f"{'Eff':>5} {'N':>3} {'Who':<{who_w}}"
     )
     stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(3))
     visible = max(1, height - start_row - 2)
@@ -164,11 +231,12 @@ def _draw_nodes(stdscr, rows, selected, start_row, width, height):
         workload_count = str(len(row["workloads"]))
         if row.get("external_gpu"):
             workload_count += "+"
+        who = truncate_text(_occupants(row) or "—", who_w)
         text = (
             f"{truncate_text(row['node'], 22):<22} "
-            f"{truncate_text(row['queue'], 18):<18} "
-            f"{used:>7} {row['physical_free']:>7} "
-            f"{row['effective_free']:>7} {workload_count:>9}"
+            f"{truncate_text(row['queue'], 16):<16} "
+            f"{used:>7} {row['physical_free']:>5} "
+            f"{row['effective_free']:>5} {workload_count:>3} {who:<{who_w}}"
         )
         attr = curses.color_pair(1) if index == selected else curses.color_pair(2)
         try:
@@ -412,27 +480,127 @@ def _show_details(stdscr, title, lines):
     stdscr.timeout(200)
 
 
-def _show_node_details(stdscr, row):
-    lines = [
-        f"Queue: {row['queue']}",
-        (
-            f"GPU: physical {row['physical_used']}/{row['total']} · "
-            f"reclaimable {row['reclaimable']} · "
-            f"effective free {row['effective_free']}"
-        ),
-        "",
-    ]
-    for item in row["workloads"]:
-        task = item.get("display_task", item["task"])
-        lines.append(
-            f"{item['kind']:<7} {item['gpu']} GPU  {task}  "
-            f"{item['user']}  [{item['status']}]  {item['queue']}"
-        )
-    if row.get("external_gpu"):
-        lines.append(f"Other/external pods: {row['external_gpu']} GPU")
-    if not row["workloads"] and not row.get("external_gpu"):
-        lines.append("No active workloads")
-    _show_details(stdscr, row["node"], lines)
+def _notify_api(stdscr, action, result, on_action=None):
+    if not isinstance(result, dict):
+        show_notification(stdscr, f"{action} failed: invalid API response")
+        return
+    error = result.get("error_message") or result.get("detail")
+    status = result.get("status_code")
+    if error or status:
+        extra = f" (HTTP {status})" if status and not error else ""
+        show_notification(stdscr, f"{action} failed: {error or 'API error'}{extra}")
+        return
+    show_notification(stdscr, f"{action} requested")
+    if on_action:
+        on_action()
+
+
+def _show_node_details(stdscr, row, on_action=None):
+    workloads = list(row.get("workloads") or [])
+    selected = 0
+    stdscr.timeout(-1)
+    while True:
+        stdscr.erase()
+        height, width = stdscr.getmaxyx()
+        header = [
+            row["node"],
+            f"Queue: {row['queue']}",
+            (
+                f"GPU: physical {row['physical_used']}/{row['total']} · "
+                f"reclaimable {row['reclaimable']} · "
+                f"effective free {row['effective_free']}"
+            ),
+        ]
+        if row.get("external_gpu"):
+            header.append(
+                f"Unlisted pods: {row['external_gpu']} GPU "
+                "(allocated but not in queue APIs)"
+            )
+        lines = []
+        if not workloads and not row.get("external_gpu"):
+            lines.append("No active workloads")
+        for item in workloads:
+            task = item.get("display_task", item["task"])
+            mark = "*" if item.get("foreign") else " "
+            lines.append(
+                f"{mark}{item['kind']:<7} {item['gpu']} GPU  {task}  "
+                f"{item['user']}  [{item['status']}]  {item['queue']}"
+            )
+        body_start = len(header) + 1
+        visible = max(1, height - body_start - 2)
+        offset = max(0, selected - visible + 1)
+        try:
+            for index, text in enumerate(header):
+                attr = curses.color_pair(3) | curses.A_BOLD if index == 0 else curses.color_pair(2)
+                stdscr.addstr(index, 0, text[: max(0, width - 1)], attr)
+            for index, line in enumerate(lines[offset : offset + visible], start=offset):
+                attr = (
+                    curses.color_pair(1)
+                    if workloads and index == selected
+                    else curses.color_pair(2)
+                )
+                stdscr.addstr(
+                    body_start + index - offset,
+                    0,
+                    line.ljust(max(0, width - 1))[: max(0, width - 1)],
+                    attr,
+                )
+            footer = (
+                "↑↓ select · Enter stop job / pause jupyter · Esc back"
+                if workloads
+                else "Esc back"
+            )
+            stdscr.addstr(
+                height - 1,
+                0,
+                footer[: max(0, width - 1)],
+                curses.color_pair(6),
+            )
+        except curses.error:
+            pass
+        stdscr.refresh()
+        key = stdscr.getch()
+        if key == 27:
+            break
+        if key == curses.KEY_UP and selected > 0:
+            selected -= 1
+        elif key == curses.KEY_DOWN and selected < max(0, len(workloads) - 1):
+            selected += 1
+        elif key in (10, 13, curses.KEY_ENTER) and workloads:
+            item = workloads[selected]
+            kind = item.get("kind")
+            if kind == "Job":
+                job_name = item.get("task")
+                if not job_name:
+                    show_notification(stdscr, "Job name is missing")
+                    continue
+                prompt = (
+                    "Stop this job (may fail for another workspace):"
+                    if item.get("foreign")
+                    else "Are you sure you want to stop:"
+                )
+                if not show_confirmation_dialog(
+                    stdscr,
+                    f"{job_name}  ({item.get('user') or '—'})",
+                    prompt=prompt,
+                ):
+                    continue
+                _notify_api(
+                    stdscr,
+                    "Stop",
+                    delete_job(
+                        job_name,
+                        cfg.region,
+                        cfg.workspace_api_key,
+                        cfg.workspace_id,
+                    ),
+                    on_action,
+                )
+                break
+            if kind == "Jupyter":
+                _show_jupyter_menu(stdscr, item, on_action=on_action)
+                break
+    stdscr.timeout(200)
 
 
 def _sort_rows(rows, mode, sort_gpu_desc):
@@ -461,12 +629,14 @@ def show_resource_screen(
     allocation_name=None,
     allowed_queues=None,
     job_labels=None,
+    job_authors=None,
 ):
     mode = initial_mode
     allowed_queues = (
         None if allowed_queues is None else set(allowed_queues)
     )
     job_labels = dict(job_labels or {})
+    job_authors = dict(job_authors or {})
     snapshot = None
     selected = {"nodes": 0, "jupyter": 0}
     query = {"nodes": "", "jupyter": ""}
@@ -492,7 +662,7 @@ def show_resource_screen(
                 queue_names = (
                     None
                     if allowed_queues is None
-                    else allowed_queues | {getattr(cfg, "shared_queue", "shared")}
+                    else allowed_queues | nodes.overlay_queue_names()
                 )
                 data = nodes.get_cluster_snapshot(
                     allocation_name,
@@ -567,7 +737,7 @@ def show_resource_screen(
 
         selected[mode] = min(selected[mode], max(0, len(rows) - 1))
         footer = (
-            "↑↓ select · Enter details · Tab/f filters · </> GPU sort · "
+            "↑↓ select · Enter details/stop · Tab/f filters · </> GPU sort · "
             "/ search · r refresh · 1/2/3 views · Ctrl+C quit"
         )
         try:
@@ -602,38 +772,27 @@ def show_resource_screen(
             all_rows = []
         else:
             all_rows = snapshot[mode]
-            if allowed_queues is not None:
+            owner_nodes = {
+                row["node"]
+                for row in snapshot.get("nodes") or []
+                if allowed_queues is None or row.get("queue") in allowed_queues
+            }
+            if mode == "nodes":
+                if allowed_queues is not None:
+                    all_rows = [
+                        row
+                        for row in all_rows
+                        if row.get("queue") in allowed_queues
+                    ]
+                all_rows = [
+                    prepare_node_row(row, job_labels, job_authors) for row in all_rows
+                ]
+            else:
                 all_rows = [
                     row
                     for row in all_rows
-                    if row.get("queue") in allowed_queues
+                    if jupyter_visible(row, allowed_queues, owner_nodes)
                 ]
-            if mode == "nodes":
-                prepared_rows = []
-                for row in all_rows:
-                    workloads = []
-                    external_gpu = 0
-                    for item in row["workloads"]:
-                        if item["kind"] == "Job":
-                            label = job_labels.get(item["task"])
-                            if not label:
-                                external_gpu += item["gpu"]
-                                continue
-                            item = dict(item)
-                            item["display_task"] = (
-                                f"{label} ({item['task']})"
-                                if label != item["task"]
-                                else item["task"]
-                            )
-                        workloads.append(item)
-                    prepared_rows.append(
-                        dict(
-                            row,
-                            workloads=workloads,
-                            external_gpu=external_gpu,
-                        )
-                    )
-                all_rows = prepared_rows
             queues = ["ALL"] + sorted(
                 {row["queue"] for row in all_rows if row.get("queue")}
             )
@@ -672,7 +831,13 @@ def show_resource_screen(
             selected[mode] += 1
         elif key in (10, 13, curses.KEY_ENTER) and rows:
             if mode == "nodes":
-                _show_node_details(stdscr, rows[selected[mode]])
+                _show_node_details(
+                    stdscr,
+                    rows[selected[mode]],
+                    on_action=lambda: load(force=True),
+                )
+                stdscr.nodelay(False)
+                stdscr.timeout(200)
             else:
                 _show_jupyter_menu(
                     stdscr,

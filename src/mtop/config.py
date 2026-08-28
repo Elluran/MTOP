@@ -89,6 +89,9 @@ class Config:
     # Queue whose jobs are pre-empted when the owner needs the node; those GPUs
     # count as free in the report. Defaults to "shared".
     shared_queue = cfg.get("shared_queue", "shared")
+    # Overlay queue where Jupyter is often created; those notebooks land on
+    # owner-queue nodes and count as occupied (unlike pre-emptible ``shared``).
+    default_queue = cfg.get("default_queue", "default")
     # GPU count per node, used as a fallback when the API doesn't report it.
     gpu_per_node = cfg.get("gpu_per_node", 8)
     # k8s namespace of our team's pods; used to mark foreign shared pods in the

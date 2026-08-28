@@ -27,7 +27,7 @@ from aiogram.types import (
 
 from mtop.config import CREDS_MISSING_MSG, config as cfg
 from mtop.tg import service as svc
-from mtop.ui.job_list import format_created_dt, priority_symbol, seconds_to_dhm
+from mtop.ui.job_list import format_created_dt, priority_symbol
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("mtop.tg")
@@ -383,7 +383,6 @@ def job_card(job: dict, nodes_list: list[str] | None = None, idx: int | None = N
     if inst.count(".") >= 2:
         a, b, *rest = inst.split(".")
         inst = f"{a}.{b} {'.'.join(rest)}"
-    age = seconds_to_dhm(job.get("duration") or "")
     created = format_created_dt(job.get("created_dt") or "")
     nodes = fmt_nodes(nodes_list or [])
     return "\n".join(
@@ -399,7 +398,6 @@ def job_card(job: dict, nodes_list: list[str] | None = None, idx: int | None = N
             "",
             f"Queue: {esc(queue)}",
             f"Created: {esc(created)}",
-            f"Duration: {esc(age)}",
             f"Instance: {esc(inst)}",
             f"Nodes: {esc(nodes)}",
         ]

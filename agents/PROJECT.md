@@ -7,13 +7,13 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ## Features
 
 - **Workspace, allocation & queue selection on startup** — If no workspace is set in `config.toml` (`region` empty/missing), MTOP shows a blocking single-select menu on launch to choose one of `DGX2-MT`, `A100-MT`, `SR003`, `SR004`, `SR005`, `SR006`, or `SR008`; the choice is persisted as `region`. If `allocation_id` is also missing, a second single-select menu follows (after workspace selection) listing allocations the workspace can access (from `workspace_access` on `/v2/allocations`); the choice is persisted as `allocation_id`, and `region` is updated to the allocation's `region_key` when present. If `queue_name` is missing, a third single-select menu follows listing the allocation's queues that own at least one node (from `/v2/allocations/{id}/nodes`; queues with no nodes such as the pre-emptible `shared` overlay are excluded); the choice is persisted as `queue_name`. Each prompt appears only until its value is configured; Esc/Ctrl+C at any prompt exits. Press **`S`** at any time to re-run all three setup menus; choices are saved only after the queue step completes (aborting leaves `config.toml` unchanged).
-- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing name, status, queue priority, queue, description, creation time, GPU count, average GPU utilization over each job's last hour alive (**Utlz**), instance type, and duration. Priorities are joined from `/v2/queues/{queue_id}/jobs`, because `ListJobsItem` does not expose them.
+- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing full job name (wrapped on hyphens, not truncated), status, queue priority, queue, description, compact creation time (`mm-dd HH:MM` UTC+3), GPU count, average GPU utilization over each job's last hour alive (**Utlz**), and instance type (wrapped). Columns are separated by `│`, with extra space after **Job Name**. Remaining table width goes to **Description**. Priorities are joined from `/v2/queues/{queue_id}/jobs`, because `ListJobsItem` does not expose them.
 - **Status, queue & allocation filtering** — Press Tab to open a modal with three sections: **Statuses** (Running, Pending, InQueue, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`), both multi-select checkboxes, plus **Allocation**, a single-select list. Enter toggles the highlighted item; Esc closes the menu with the current selection. **InQueue** is a filter for Pending jobs returned by `/awaiting-launch-resources`; the displayed API status remains Pending. **Starting** is inferred from a running pod.
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
-- **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation and physical occupancy of the configured queue. Shared GPUs are marked as reclaimable.
-- **Nodes view (`2` / `Q`)** — Lists nodes owned by queues selected in the main Tab filter, with physical/effective GPU availability and known workspace workloads. Tab/F filters all/used/full/partial/free, workload type and queue; Enter opens node details.
-- **Jupyter view (`3`)** — Lists Jupyter servers from queues selected in the main Tab filter, with status, node, GPU, owner and age.
+- **GPU usage bar** — Displays current vs. total GPU utilization for the selected allocation and physical occupancy of the configured queue. Occupancy includes overlay workloads on those nodes. The breakdown is disjoint: own **jobs**, **jupyter** (including `default`), and pre-emptible **shared**. The bar follows live pods (~10s), not the slower `/nodes` `allocated` figure.
+- **Nodes view (`2` / `Q`)** — Lists nodes owned by queues selected in the main Tab filter, with physical/effective GPU availability and every known occupant (including other teams). The **Who** column shows the job owner (login from the job description / `job_author`), not the service account that submitted the pod. Tab/F filters all/used/full/partial/free, workload type and queue. Enter opens node details: select a workload and Enter to **stop a job** or **pause/resume Jupyter** (with confirmation; another workspace may return 403).
+- **Jupyter view (`3`)** — Lists Jupyter servers from selected queues and overlay notebooks sitting on those nodes, with status, node, GPU, owner and age.
 - **Per-job actions** (Enter on a job):
   - View status, priority, queue and assigned nodes
   - View logs via the API
@@ -30,7 +30,7 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ```
 mtop/
 ├── pyproject.toml          # Entry points: mtop → curses_app; mtop-tg → tg.bot
-├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name (+ optional shared_queue, gpu_per_node, workspace_ns)
+├── config.toml             # Region (workspace), allocation_id, optional project_id, persisted status/queue filter, queue_name (+ optional shared_queue, default_queue, gpu_per_node, workspace_ns)
 ├── creds.toml              # Cloud.ru creds + optional telegram_bot_token / telegram_allow
 └── src/mtop/
     ├── curses_app.py       # Main TUI loop (JobMonitor)
@@ -70,7 +70,7 @@ mtop/
 | Key | Action |
 |-----|--------|
 | ↑ / ↓ | Navigate jobs |
-| Enter | Open action menu for selected job |
+| Enter | Jobs: action menu. Nodes: details (Enter again to stop/pause). Jupyter: pause/resume |
 | `N` | Independently expand/collapse assigned nodes below selected jobs |
 | Tab | Open filter menu (statuses & queues multi-select; allocation single-select) |
 | `/` | Search / filter |

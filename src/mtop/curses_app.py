@@ -383,13 +383,21 @@ class JobMonitor:
             for job in self.all_jobs_data
             if job.get("job_name")
         }
+        job_authors = {
+            job.get("job_name"): job.get("job_author")
+            for job in self.all_jobs_data
+            if job.get("job_name")
+        }
         result = show_resource_screen(
             self.stdscr,
             mode,
             self.allocation_name,
             allowed_queues,
             job_labels,
+            job_authors,
         )
+        reset_cached(nodes.get_queue_occupancy)
+        self.queue_occupancy = None
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
         self.draw_main_screen()
@@ -621,6 +629,8 @@ class JobMonitor:
             ]
             if occ.get("reclaimable"):
                 breakdown.append(f"shared {occ['reclaimable']}")
+            if occ.get("external"):
+                breakdown.append(f"other {occ['external']}")
             queue_usage += f" ({', '.join(breakdown)})"
             usage_w = max(usage_w, len(queue_usage))
         bar_width = max(0, min(width - 4 - label_w - usage_w, 80))

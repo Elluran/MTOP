@@ -14,7 +14,7 @@ from mtop.cloud.monitoring import (
     reset_monitoring_cache,
 )
 from mtop.cloud import nodes
-from mtop.cloud.nodes import _node_total_gpu, gpu_of, task_name
+from mtop.cloud.nodes import _node_allocated_gpu, _node_total_gpu, gpu_of, owner_label, task_name
 
 
 class CloudDataTest(unittest.TestCase):
@@ -98,10 +98,82 @@ class CloudDataTest(unittest.TestCase):
         self.assertEqual(task_name({"job_name": "job-1"}), "job-1")
         self.assertEqual(task_name({"name": "notebook-0"}), "notebook")
         self.assertEqual(
+            task_name({"name": "sinta-full-duplex-sr008-5"}),
+            "sinta-full-duplex-sr008-5",
+        )
+        self.assertEqual(
+            task_name({"name": "sinta-full-duplex-sr008-5-0"}),
+            "sinta-full-duplex-sr008-5",
+        )
+        self.assertEqual(
             _node_total_gpu({"resource_usage": {"total": {"gpu": "8"}}}, 4),
             8,
         )
         self.assertEqual(_node_total_gpu({}, 4), 4)
+        self.assertEqual(
+            _node_allocated_gpu(
+                {
+                    "resource_usage": {
+                        "allocated": {"gpu": 6},
+                        "total": {"gpu": 8},
+                        "available": {"gpu": 2},
+                    }
+                }
+            ),
+            6,
+        )
+        self.assertEqual(
+            _node_allocated_gpu(
+                {"resource_usage": {"total": {"gpu": 8}, "available": {"gpu": 3}}}
+            ),
+            5,
+        )
+
+    def test_occupancy_includes_overlay_workloads(self):
+        rows = [
+            {
+                "queue": "owner",
+                "physical_used": 8,
+                "total": 8,
+                "reclaimable": 2,
+                "workloads": [
+                    {"kind": "Job", "gpu": 4, "queue": "owner"},
+                    {"kind": "Jupyter", "gpu": 4, "queue": "default"},
+                ],
+            }
+        ]
+        occ = nodes.occupancy_from_rows(rows, "owner")
+        self.assertEqual(occ["used"], 8)
+        self.assertEqual(occ["jobs_used"], 4)
+        self.assertEqual(occ["jupyter_used"], 4)
+        names = nodes.occupancy_queue_names("owner")
+        self.assertIn("owner", names)
+        self.assertIn("shared", names)
+        self.assertIn("default", names)
+
+    def test_owner_label_prefers_description_login(self):
+        self.assertEqual(
+            owner_label(
+                {"user_email": "oalenovikov@sberbank.ru"},
+                description="| RNDWAVE | yvlakorovina | Full-Duplex-Bench | test",
+            ),
+            "yvlakorovina",
+        )
+        self.assertEqual(
+            owner_label(
+                {"user_email": "amtarazanov@sberbank.ru"},
+                description="RNDWAVE | amtarazanov | KAME training | #rnd",
+                author="N/A",
+            ),
+            "amtarazanov@sberbank.ru",
+        )
+        self.assertEqual(
+            owner_label(
+                {"user_email": "submitter@sberbank.ru"},
+                author="owner@sberbank.ru",
+            ),
+            "owner@sberbank.ru",
+        )
 
     def test_monitoring_filter(self):
         value = _build_match_filter(
@@ -202,6 +274,120 @@ class CloudDataTest(unittest.TestCase):
         )
         self.assertEqual(snapshot["jupyter"][1]["status"], "paused")
         self.assertIsNone(snapshot["jupyter"][1]["node"])
+
+    @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
+    @patch("mtop.cloud.nodes.get_queue_notebooks")
+    @patch("mtop.cloud.nodes.get_queue_pods")
+    @patch("mtop.cloud.nodes.list_queues")
+    @patch("mtop.cloud.nodes.get_allocation_nodes")
+    def test_cluster_snapshot_default_jupyter(
+        self,
+        get_allocation_nodes,
+        list_queues,
+        get_queue_pods,
+        get_queue_notebooks,
+        _list_workspace_notebooks,
+    ):
+        notebook = {
+            "id": "nb-default",
+            "name": "lab-from-default-0",
+            "node_name": "node-1",
+            "queue_name": "default",
+            "user_email": "other@team.ru",
+            "limits": {"gpu": 4},
+            "status": "running",
+        }
+        get_allocation_nodes.return_value = {
+            "nodes": [
+                {
+                    "name": "node-1",
+                    "queue": {"name": "owner"},
+                    "resource_usage": {"total": {"gpu": 8}},
+                }
+            ]
+        }
+        list_queues.return_value = [
+            {"id": "owner-id", "name": "owner"},
+            {"id": "default-id", "name": "default"},
+        ]
+        get_queue_notebooks.side_effect = lambda queue_id: (
+            [notebook] if queue_id == "default-id" else []
+        )
+        get_queue_pods.side_effect = lambda queue_id: (
+            [notebook] if queue_id == "default-id" else []
+        )
+        nodes.reset_cluster_cache()
+        snapshot = nodes.get_cluster_snapshot(
+            force=True,
+            queue_names=nodes.occupancy_queue_names("owner"),
+        )
+        row = snapshot["nodes"][0]
+        self.assertEqual(row["physical_used"], 4)
+        self.assertEqual(row["reclaimable"], 0)
+        self.assertEqual(row["workloads"][0]["user"], "other@team.ru")
+        occ = nodes.occupancy_from_rows(
+            [r for r in snapshot["nodes"] if r["queue"] == "owner"],
+            "owner",
+        )
+        self.assertEqual(occ["used"], 4)
+        self.assertEqual(occ["jupyter_used"], 4)
+
+    @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
+    @patch("mtop.cloud.nodes.get_queue_notebooks", return_value=[])
+    @patch("mtop.cloud.nodes.get_queue_pods", return_value=[])
+    @patch("mtop.cloud.nodes.list_queues")
+    @patch("mtop.cloud.nodes.get_allocation_nodes")
+    def test_cluster_snapshot_allocated_without_pods(
+        self,
+        get_allocation_nodes,
+        list_queues,
+        _get_queue_pods,
+        _get_queue_notebooks,
+        _list_workspace_notebooks,
+    ):
+        get_allocation_nodes.return_value = {
+            "nodes": [
+                {
+                    "name": "node-1",
+                    "queue": {"name": "owner"},
+                    "resource_usage": {
+                        "total": {"gpu": 8},
+                        "allocated": {"gpu": 8},
+                        "available": {"gpu": 0},
+                    },
+                }
+            ]
+        }
+        list_queues.return_value = [{"id": "owner-id", "name": "owner"}]
+        nodes.reset_cluster_cache()
+        snapshot = nodes.get_cluster_snapshot(force=True)
+        row = snapshot["nodes"][0]
+        self.assertEqual(row["physical_used"], 0)
+        self.assertEqual(row["external_gpu"], 8)
+
+    def test_occupancy_shared_is_not_counted_twice(self):
+        rows = [
+            {
+                "queue": "owner",
+                "physical_used": 8,
+                "total": 8,
+                "reclaimable": 2,
+                "external_gpu": 0,
+                "workloads": [
+                    {"kind": "Job", "gpu": 4, "queue": "owner"},
+                    {"kind": "Job", "gpu": 2, "queue": "shared"},
+                    {"kind": "Jupyter", "gpu": 2, "queue": "default"},
+                ],
+            }
+        ]
+        occ = nodes.occupancy_from_rows(rows, "owner")
+        self.assertEqual(occ["jobs_used"], 4)
+        self.assertEqual(occ["jupyter_used"], 2)
+        self.assertEqual(occ["reclaimable"], 2)
+        self.assertEqual(
+            occ["jobs_used"] + occ["jupyter_used"] + occ["reclaimable"],
+            occ["used"],
+        )
 
 
 if __name__ == "__main__":
