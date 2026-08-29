@@ -32,7 +32,7 @@ _queues_cache = {}
 _last_good_inventory = {}
 _inventory_cooldown_until = 0.0
 _QUEUES_TTL = 120
-_INVENTORY_TTL = 20
+_INVENTORY_TTL = 45
 _RATE_LIMIT_COOLDOWN = 120
 _GPU_IN_INSTANCE = re.compile(r"(\d+)\s*gpu", re.I)
 
@@ -393,10 +393,7 @@ def _fetch_queue_inventory(
     notebook_ids = {k for k in notebook_by_id if k}
     workloads = []
     seen = set()
-    try:
-        pods = get_queue_pods(queue_id) or []
-    except Exception:
-        pods = []
+    pods = get_queue_pods(queue_id) or []
     for item in pods:
         if not item.get("node_name"):
             continue
@@ -550,6 +547,11 @@ def get_cluster_snapshot(
                 for item in workloads
                 if item.get("kind") == "Jupyter" and item.get("task")
             }
+            active_notebook_names.update(
+                task_name({"name": name})
+                for name in list(active_notebook_names)
+                if name
+            )
             for item in notebook_metadata:
                 if (
                     item.get("allocation_id")
@@ -569,6 +571,7 @@ def get_cluster_snapshot(
                 if (
                     notebook_id in active_notebook_ids
                     or notebook_name in active_notebook_names
+                    or task_name({"name": notebook_name or ""}) in active_notebook_names
                 ):
                     continue
                 workloads.append(_workspace_notebook_workload(item))
@@ -582,7 +585,7 @@ def get_cluster_snapshot(
             }
             with _cluster_lock:
                 _inventory_cache[scope] = inventory
-                if not failed_queues and workloads:
+                if workloads:
                     _last_good_inventory[scope] = inventory
         except requests.exceptions.RequestException as exc:
             if _is_rate_limited(exc):
@@ -694,15 +697,30 @@ def get_cluster_snapshot(
     node_by_key = {}
     for item in jupyter:
         if item.get("node"):
-            if item.get("id"):
-                node_by_key[item["id"]] = item["node"]
-            if item.get("task"):
-                node_by_key[item["task"]] = item["node"]
+            for key in (
+                item.get("id"),
+                item.get("task"),
+                task_name({"name": item.get("task") or ""}),
+            ):
+                if key:
+                    node_by_key[key] = item["node"]
     for item in jupyter:
         if not item.get("node"):
-            item["node"] = node_by_key.get(item.get("id")) or node_by_key.get(
-                item.get("task")
+            item["node"] = (
+                node_by_key.get(item.get("id"))
+                or node_by_key.get(item.get("task"))
+                or node_by_key.get(task_name({"name": item.get("task") or ""}))
             )
+    deduped = {}
+    for item in jupyter:
+        key = item.get("id") or task_name({"name": item.get("task") or ""}) or item.get("task")
+        prev = deduped.get(key)
+        if not prev or (item.get("node") and not prev.get("node")):
+            deduped[key] = item
+    jupyter = sorted(
+        deduped.values(),
+        key=lambda item: (item["status"].lower() != "running", item["task"]),
+    )
     return {
         "allocation": allocation_name or cfg.allocation_id,
         "nodes": rows,
