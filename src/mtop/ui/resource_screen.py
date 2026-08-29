@@ -88,6 +88,9 @@ def jupyter_visible(row, allowed_queues, owner_nodes):
         return True
     if row.get("queue") in allowed_queues:
         return True
+    if row.get("queue") in nodes.overlay_queue_names():
+        node = row.get("node")
+        return not node or node in owner_nodes
     node = row.get("node")
     return bool(node and node in owner_nodes)
 
@@ -663,19 +666,20 @@ def show_resource_screen(
             last_scheduled = time.time()
 
         def worker():
+            data = None
             try:
-                data = nodes.attach_jobs_to_snapshot(
-                    nodes.get_cluster_snapshot(
-                        allocation_name,
-                        force=force,
-                        queue_names=nodes.occupancy_queue_names(
-                            getattr(cfg, "queue_name", None)
-                        ),
+                data = nodes.get_cluster_snapshot(
+                    allocation_name,
+                    force=force,
+                    queue_names=nodes.occupancy_queue_names(
+                        getattr(cfg, "queue_name", None)
                     ),
-                    jobs,
                 )
+                with refresh_lock:
+                    refresh["data"] = data
+                data = nodes.attach_jobs_to_snapshot(data, jobs)
             except Exception as exc:
-                data = {
+                data = data or {
                     "nodes": [],
                     "jupyter": [],
                     "capacity_updated_at": 0,

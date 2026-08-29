@@ -458,11 +458,13 @@ class CloudDataTest(unittest.TestCase):
                 {"queue_name": "owner", "status": "Running", "gpu_count": 48},
                 {"queue_name": "owner", "status": "Running", "gpu_count": 48},
                 {"queue_name": "owner", "status": "Running", "gpu_count": 32},
+                {"queue_name": "shared", "status": "Running", "gpu_count": 120},
             ],
         )
         self.assertEqual(occ["jobs_used"], 128)
+        self.assertEqual(occ["reclaimable"], 120)
         self.assertEqual(occ["used"], 288)
-        self.assertEqual(occ["unknown"], 160)
+        self.assertEqual(occ["unknown"], 40)
 
     def test_apply_job_node_map_fills_empty_who(self):
         rows = [

@@ -461,25 +461,40 @@ def get_cluster_snapshot(
                 for item in notebook_metadata
                 if item.get("name")
             }
+            owner = getattr(cfg, "queue_name", None)
+            shared_name = getattr(cfg, "shared_queue", "shared")
+            default_name = getattr(cfg, "default_queue", "default")
+
+            def _queue_order(queue):
+                name = queue.get("name")
+                if name == owner:
+                    return 0
+                if name == shared_name:
+                    return 1
+                if name == default_name:
+                    return 2
+                return 3
+
+            queues = sorted(queues, key=_queue_order)
             workloads = []
             failed_queues = set()
-            with ThreadPoolExecutor(max_workers=min(8, max(1, len(queues)))) as pool:
-                futures = {
-                    pool.submit(
-                        _fetch_queue_inventory,
-                        queue,
-                        notebook_by_id,
-                        notebook_by_name,
-                    ): queue
-                    for queue in queues
-                }
-                for future in as_completed(futures):
-                    try:
-                        workloads.extend(future.result())
-                    except Exception as exc:
-                        queue_name = futures[future].get("name") or "—"
-                        failed_queues.add(queue_name)
-                        errors.append(f"{queue_name}: {exc}")
+            # One queue at a time. Parallel /pods+/notebooks is what 429s and
+            # drops shared/default Who plus Jupyter node names.
+            for queue in queues:
+                try:
+                    workloads.extend(
+                        _fetch_queue_inventory(
+                            queue,
+                            notebook_by_id,
+                            notebook_by_name,
+                        )
+                    )
+                except Exception as exc:
+                    queue_name = queue.get("name") or "—"
+                    failed_queues.add(queue_name)
+                    errors.append(f"{queue_name}: {exc}")
+                    if "429" in str(exc):
+                        break
             # Keep the previous slice for queues that failed this round so the UI
             # does not flicker to zero — but mark the cache incomplete so the
             # next caller retries soon instead of freezing stale shared/job
@@ -642,6 +657,18 @@ def get_cluster_snapshot(
         ),
         key=lambda item: (item["status"].lower() != "running", item["task"]),
     )
+    node_by_key = {}
+    for item in jupyter:
+        if item.get("node"):
+            if item.get("id"):
+                node_by_key[item["id"]] = item["node"]
+            if item.get("task"):
+                node_by_key[item["task"]] = item["node"]
+    for item in jupyter:
+        if not item.get("node"):
+            item["node"] = node_by_key.get(item.get("id")) or node_by_key.get(
+                item.get("task")
+            )
     return {
         "allocation": allocation_name or cfg.allocation_id,
         "nodes": rows,
@@ -911,12 +938,14 @@ def attach_jobs_to_snapshot(snapshot: dict, jobs) -> dict:
     rows = snapshot.get("nodes") or []
     if not any(not row.get("workloads") and row.get("physical_used") for row in rows):
         return snapshot
+    wanted = occupancy_queue_names(getattr(cfg, "queue_name", None))
     names = [
         job.get("job_name")
         for job in jobs
         if job.get("job_name")
         and (job.get("display_status") or job.get("status") or "").lower()
         in _ACTIVE_JOB_STATUSES
+        and (job.get("queue_name") or job.get("queue")) in wanted
     ]
     if not names:
         return snapshot
@@ -978,24 +1007,30 @@ def occupancy_from_rows(
             jupyter_used += int(item.get("gpu") or 0)
             if key:
                 jupyter_ids.add(key)
-    reclaimable = sum(r["reclaimable"] for r in rows)
+    reclaimable = max(
+        sum(r["reclaimable"] for r in rows),
+        jobs_gpu_on_queue(jobs, shared),
+    )
     jobs_used = max(jobs_from_pods, jobs_gpu_on_queue(jobs, queue_name))
     classified = jobs_used + jupyter_used + reclaimable
     pod_used = sum(r["physical_used"] for r in rows)
     allocated = sum(int(r.get("allocated") or 0) for r in rows)
     total = sum(r["total"] for r in rows)
+    used = max(pod_used, classified, allocated if not workloads else 0)
+    if not workloads:
+        used = max(used, allocated)
+    if total:
+        used = min(used, total)
+    leftover = max(0, used - classified)
     if workloads:
-        used = max(pod_used, classified)
-        if total:
-            used = min(used, total)
-        external = sum(int(row.get("external_gpu") or 0) for row in rows)
-        unknown = 0
+        external = min(
+            leftover,
+            sum(int(row.get("external_gpu") or 0) for row in rows),
+        )
+        unknown = max(0, leftover - external)
     else:
-        used = max(classified, allocated, pod_used)
-        if total:
-            used = min(used, total)
         external = 0
-        unknown = max(0, used - classified)
+        unknown = leftover
     result = {
         "queue": queue_name,
         "used": used,
@@ -1019,27 +1054,28 @@ def occupancy_from_rows(
 def refine_occupancy(occ: dict | None, jobs) -> dict | None:
     if not occ:
         return occ
+    shared = getattr(cfg, "shared_queue", "shared")
     listed = jobs_gpu_on_queue(jobs, occ.get("queue"))
-    if listed <= occ.get("jobs_used", 0):
-        return occ
+    shared_listed = jobs_gpu_on_queue(jobs, shared)
     occ = dict(occ)
-    extra = listed - occ.get("jobs_used", 0)
-    occ["jobs_used"] = listed
+    changed = False
+    if listed > occ.get("jobs_used", 0):
+        occ["jobs_used"] = listed
+        changed = True
+    if shared_listed > occ.get("reclaimable", 0):
+        occ["reclaimable"] = shared_listed
+        changed = True
+    if not changed:
+        return occ
     classified = (
         occ["jobs_used"] + occ.get("jupyter_used", 0) + occ.get("reclaimable", 0)
     )
-    no_pods = bool(occ.get("unknown")) or extra == listed
-    used = max(occ.get("used", 0), classified)
-    if no_pods:
-        used = max(used, occ.get("external", 0), occ.get("unknown", 0))
+    used = max(occ.get("used", 0), classified, occ.get("unknown", 0), occ.get("external", 0))
     total = occ.get("total") or 0
     if total:
         used = min(used, total)
     occ["used"] = used
     leftover = max(0, used - classified)
-    if no_pods:
-        occ["unknown"] = leftover
-        occ["external"] = 0
-    else:
-        occ["external"] = max(0, occ.get("external", 0) - extra)
+    occ["unknown"] = leftover
+    occ["external"] = 0
     return occ
