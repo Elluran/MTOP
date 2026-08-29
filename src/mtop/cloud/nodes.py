@@ -28,6 +28,12 @@ BASE_URL = "https://api.ai.cloud.ru/public/v2"
 _cluster_lock = threading.Lock()
 _capacity_cache = {}
 _inventory_cache = {}
+_queues_cache = {}
+_last_good_inventory = {}
+_inventory_cooldown_until = 0.0
+_QUEUES_TTL = 120
+_INVENTORY_TTL = 20
+_RATE_LIMIT_COOLDOWN = 60
 
 
 def _headers() -> dict:
@@ -46,16 +52,35 @@ def _get(path: str, params: dict | None = None):
     return response.json()
 
 
+def _is_rate_limited(exc: BaseException) -> bool:
+    response = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) == 429:
+        return True
+    return "429" in str(exc)
+
+
 def get_allocation_nodes(allocation_id: str) -> dict:
     """Nodes of the allocation: owner queue + per-node resource_usage."""
     return _get(f"/allocations/{allocation_id}/nodes")
 
 
 def list_queues(allocation_id: str) -> list[dict]:
-    data = _get("/queues/", params={"allocation_id": allocation_id})
-    if isinstance(data, dict):
-        return data.get("queues", [])
-    return data
+    """Queues of the allocation; cached to avoid burning the daily 429 quota."""
+    now = time.time()
+    with _cluster_lock:
+        cached = _queues_cache.get(allocation_id)
+    if cached and now - cached[0] < _QUEUES_TTL:
+        return cached[1]
+    try:
+        data = _get("/queues/", params={"allocation_id": allocation_id})
+    except requests.exceptions.RequestException as exc:
+        if cached and _is_rate_limited(exc):
+            return cached[1]
+        raise
+    queues = data.get("queues", []) if isinstance(data, dict) else data
+    with _cluster_lock:
+        _queues_cache[allocation_id] = (now, queues)
+    return queues
 
 
 def get_queue_pods(queue_id: str) -> list[dict]:
@@ -352,9 +377,13 @@ def _fetch_queue_inventory(
 
 
 def reset_cluster_cache() -> None:
+    global _inventory_cooldown_until
     with _cluster_lock:
         _capacity_cache.clear()
         _inventory_cache.clear()
+        _queues_cache.clear()
+        _last_good_inventory.clear()
+        _inventory_cooldown_until = 0.0
 
 
 def get_cluster_snapshot(
@@ -362,6 +391,7 @@ def get_cluster_snapshot(
     force: bool = False,
     queue_names: set[str] | None = None,
 ) -> dict:
+    global _inventory_cooldown_until
     scope = (cfg.workspace_id, cfg.allocation_id)
     inventory_scope = (
         scope,
@@ -389,8 +419,12 @@ def get_cluster_snapshot(
             else:
                 capacity = dict(capacity, error=str(exc))
 
-    inventory_ttl = 5 if inventory and inventory.get("incomplete") else 10
-    if force or not inventory or now - inventory["updated_at"] >= inventory_ttl:
+    inventory_ttl = 5 if inventory and inventory.get("incomplete") else _INVENTORY_TTL
+    cooling_down = now < _inventory_cooldown_until
+    if (
+        not cooling_down
+        and (force or not inventory or now - inventory["updated_at"] >= inventory_ttl)
+    ):
         try:
             queues = list_queues(cfg.allocation_id) or []
             if queue_names:
@@ -485,16 +519,31 @@ def get_cluster_snapshot(
             }
             with _cluster_lock:
                 _inventory_cache[inventory_scope] = inventory
+                if not failed_queues:
+                    _last_good_inventory[scope] = inventory
         except requests.exceptions.RequestException as exc:
-            if not inventory:
+            if _is_rate_limited(exc):
+                _inventory_cooldown_until = time.time() + _RATE_LIMIT_COOLDOWN
+            fallback = inventory or _last_good_inventory.get(scope)
+            if fallback:
+                inventory = dict(fallback, incomplete=True, error=str(exc))
+            else:
                 inventory = {
                     "updated_at": 0,
                     "workloads": [],
                     "incomplete": True,
                     "error": str(exc),
                 }
-            else:
-                inventory = dict(inventory, incomplete=True, error=str(exc))
+            with _cluster_lock:
+                _inventory_cache[inventory_scope] = inventory
+
+    if inventory is None:
+        inventory = _last_good_inventory.get(scope) or {
+            "updated_at": 0,
+            "workloads": [],
+            "incomplete": True,
+            "error": None,
+        }
 
     fallback = int(getattr(cfg, "gpu_per_node", 8) or 8)
     nodes_by_name = {}
@@ -538,9 +587,9 @@ def get_cluster_snapshot(
         pod_used = node["physical_used"]
         allocated = int(node.get("allocated") or 0)
         node["external_gpu"] = max(0, allocated - pod_used)
-        # Prefer live pods. ``allocated`` from /nodes is cached ~5 min and would
-        # keep the bar full after jobs stop; only use it when pod fetch failed.
-        if incomplete and allocated > pod_used:
+        # Prefer live pods. Do not fill 8/8 from stale ``allocated`` when the
+        # pod list is empty because of a 429 — that produced Who=? and N=0+.
+        if incomplete and pod_used > 0 and allocated > pod_used:
             node["physical_used"] = min(allocated, node["total"])
         else:
             node["physical_used"] = min(pod_used, node["total"])
@@ -713,14 +762,13 @@ def reset_queue_occupancy_cache() -> None:
     reset_cluster_cache()
 
 
-@cached_background_thread(blocking_first=True)
+@cached_background_thread(blocking_first=False)
 def get_queue_occupancy():
     """GPU occupancy of ``cfg.queue_name`` in the current allocation.
 
-    Returns ``{"queue", "used", "total", "nodes"}`` or ``None`` before the
-    first fetch / on error. Snapshot TTL in :func:`get_cluster_snapshot`
-    rate-limits the underlying ``/nodes`` / pods calls; this wrapper only
-    memoizes the derived occupancy numbers on a background thread.
+    Returns ``None`` until the first background fetch lands so startup is not
+    blocked on ``/nodes`` + pods. The bar shows "Fetching" until then.
+    Snapshot TTL in :func:`get_cluster_snapshot` rate-limits the API calls.
     """
     queue_name = getattr(cfg, "queue_name", None)
     if not queue_name or not cfg.allocation_id:

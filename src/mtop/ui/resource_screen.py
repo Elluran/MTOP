@@ -724,7 +724,10 @@ def show_resource_screen(
             if query[mode]:
                 filter_text += f" search:{query[mode]}"
             if snapshot.get("error"):
-                filter_text += " · stale/error"
+                err = str(snapshot["error"]).replace("\n", " ")
+                if "429" in err:
+                    err = "429 rate limit, retry shortly"
+                filter_text += f" · {err}"
             try:
                 stdscr.addstr(
                     2,

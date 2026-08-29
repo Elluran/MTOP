@@ -2,6 +2,8 @@ import unittest
 import time
 from unittest.mock import Mock, patch
 
+import requests
+
 from mtop.cloud import jobs
 from mtop.cloud.jobs import (
     _fetch_queue_priorities,
@@ -364,6 +366,50 @@ class CloudDataTest(unittest.TestCase):
         row = snapshot["nodes"][0]
         self.assertEqual(row["physical_used"], 0)
         self.assertEqual(row["external_gpu"], 8)
+
+    @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
+    @patch("mtop.cloud.nodes.get_queue_notebooks", return_value=[])
+    @patch("mtop.cloud.nodes.get_queue_pods")
+    @patch("mtop.cloud.nodes.list_queues")
+    @patch("mtop.cloud.nodes.get_allocation_nodes")
+    def test_snapshot_keeps_workloads_after_429(
+        self,
+        get_allocation_nodes,
+        list_queues,
+        get_queue_pods,
+        _get_queue_notebooks,
+        _list_workspace_notebooks,
+    ):
+        get_allocation_nodes.return_value = {
+            "nodes": [
+                {
+                    "name": "node-1",
+                    "queue": {"name": "owner"},
+                    "resource_usage": {"total": {"gpu": 8}},
+                }
+            ]
+        }
+        list_queues.return_value = [{"id": "owner-id", "name": "owner"}]
+        get_queue_pods.return_value = [
+            {
+                "id": "job-pod",
+                "job_name": "job-1",
+                "node_name": "node-1",
+                "queue_name": "owner",
+                "limits": {"gpu": 4},
+                "status": "Running",
+            }
+        ]
+        nodes.reset_cluster_cache()
+        first = nodes.get_cluster_snapshot(force=True)
+        self.assertEqual(first["nodes"][0]["physical_used"], 4)
+        list_queues.side_effect = requests.exceptions.HTTPError(
+            "429 Too Many Requests"
+        )
+        second = nodes.get_cluster_snapshot(force=True)
+        self.assertEqual(second["nodes"][0]["physical_used"], 4)
+        self.assertEqual(second["nodes"][0]["workloads"][0]["task"], "job-1")
+        self.assertIn("429", second["error"] or "")
 
     def test_occupancy_shared_is_not_counted_twice(self):
         rows = [
