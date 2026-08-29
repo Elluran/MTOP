@@ -229,8 +229,8 @@ def _draw_tabs(stdscr, mode, width):
 
 
 def _draw_nodes(stdscr, rows, selected, start_row, width, height):
-    who_w = max(16, width - 50)
-    header = f"{'Node':<22} {'Queue':<16} {'Used':>7} {'Who':<{who_w}}"
+    who_w = max(16, width - 53)
+    header = f"{'Node':<22} {'Queue':<16} {'Used':>7}   {'Who':<{who_w}}"
     stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(3))
     visible = max(1, height - start_row - 2)
     offset = max(0, selected - visible + 1)
@@ -240,7 +240,7 @@ def _draw_nodes(stdscr, rows, selected, start_row, width, height):
         text = (
             f"{truncate_text(row['node'], 22):<22} "
             f"{truncate_text(row['queue'], 16):<16} "
-            f"{used:>7} {who:<{who_w}}"
+            f"{used:>7}   {who:<{who_w}}"
         )
         attr = curses.color_pair(1) if index == selected else curses.color_pair(2)
         try:
