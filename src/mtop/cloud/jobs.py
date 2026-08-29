@@ -166,6 +166,7 @@ def reset_priority_cache():
         _priority_updating.clear()
 
 
+@cooldown(interval=45)
 def get_job_nodes(job_name, api_key=None, workspace_id=None):
     response = requests.get(
         f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}/nodes",

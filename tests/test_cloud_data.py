@@ -364,8 +364,8 @@ class CloudDataTest(unittest.TestCase):
         nodes.reset_cluster_cache()
         snapshot = nodes.get_cluster_snapshot(force=True)
         row = snapshot["nodes"][0]
-        self.assertEqual(row["physical_used"], 0)
-        self.assertEqual(row["external_gpu"], 8)
+        self.assertEqual(row["physical_used"], 8)
+        self.assertEqual(row["external_gpu"], 0)
 
     @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
     @patch("mtop.cloud.nodes.get_queue_notebooks", return_value=[])
@@ -434,6 +434,58 @@ class CloudDataTest(unittest.TestCase):
             occ["jobs_used"] + occ["jupyter_used"] + occ["reclaimable"],
             occ["used"],
         )
+
+    def test_occupancy_empty_pods_is_unknown_not_other(self):
+        rows = [
+            {
+                "queue": "owner",
+                "physical_used": 8,
+                "total": 8,
+                "reclaimable": 0,
+                "allocated": 8,
+                "external_gpu": 0,
+                "workloads": [],
+            }
+        ] * 36
+        occ = nodes.occupancy_from_rows(rows, "owner")
+        self.assertEqual(occ["used"], 288)
+        self.assertEqual(occ["jobs_used"], 0)
+        self.assertEqual(occ["unknown"], 288)
+        self.assertEqual(occ["external"], 0)
+        occ = nodes.refine_occupancy(
+            occ,
+            [
+                {"queue_name": "owner", "status": "Running", "gpu_count": 48},
+                {"queue_name": "owner", "status": "Running", "gpu_count": 48},
+                {"queue_name": "owner", "status": "Running", "gpu_count": 32},
+            ],
+        )
+        self.assertEqual(occ["jobs_used"], 128)
+        self.assertEqual(occ["used"], 288)
+        self.assertEqual(occ["unknown"], 160)
+
+    def test_apply_job_node_map_fills_empty_who(self):
+        rows = [
+            {
+                "node": "hpcsrv-1",
+                "physical_used": 8,
+                "total": 8,
+                "workloads": [],
+            }
+        ]
+        filled = nodes.apply_job_node_map(
+            rows,
+            [
+                {
+                    "job_name": "lm-mpi-job-1",
+                    "status": "Running",
+                    "gpu_count": 8,
+                    "job_desc": "RNDWAVE | amtarazanov | train",
+                }
+            ],
+            {"lm-mpi-job-1": ["hpcsrv-1"]},
+        )
+        self.assertEqual(filled[0]["workloads"][0]["user"], "amtarazanov")
 
 
 if __name__ == "__main__":

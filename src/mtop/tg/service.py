@@ -164,18 +164,23 @@ def _wait(fn, tries=20, delay=0.5):
 
 def _queue_occ():
     occ = nodes.get_queue_occupancy()
-    if occ is not None:
-        return occ
-    queue_name = getattr(cfg, "queue_name", None)
-    if not queue_name or not cfg.allocation_id:
-        return None
-    snapshot = nodes.get_cluster_snapshot(
-        queue_names=nodes.occupancy_queue_names(queue_name)
-    )
-    rows = [row for row in snapshot["nodes"] if row["queue"] == queue_name]
-    if not rows and snapshot.get("error"):
-        return None
-    return nodes.occupancy_from_rows(rows, queue_name)
+    if occ is None:
+        queue_name = getattr(cfg, "queue_name", None)
+        if not queue_name or not cfg.allocation_id:
+            return None
+        snapshot = nodes.get_cluster_snapshot(
+            queue_names=nodes.occupancy_queue_names(queue_name)
+        )
+        rows = [row for row in snapshot["nodes"] if row["queue"] == queue_name]
+        if not rows and snapshot.get("error"):
+            return None
+        occ = nodes.occupancy_from_rows(rows, queue_name)
+    if occ and occ.get("jobs_used", 0) == 0:
+        try:
+            occ = nodes.refine_occupancy(occ, fetch_jobs(["Running", "Starting"]))
+        except Exception:
+            pass
+    return occ
 
 
 def gpus_text() -> str:
@@ -189,10 +194,15 @@ def gpus_text() -> str:
         lines.append("alloc —")
     if occ:
         free = (occ["total"] - occ["used"]) + occ.get("reclaimable", 0)
+        extra = ""
+        if occ.get("unknown"):
+            extra += f" · unknown {occ['unknown']}"
+        if occ.get("external"):
+            extra += f" · other {occ['external']}"
         lines.append(
             f"queue {occ['queue']}: {occ['used']}/{occ['total']} "
             f"(jobs {occ['jobs_used']} · jup {occ['jupyter_used']} · "
-            f"recl {occ.get('reclaimable', 0)} · eff free {free})"
+            f"recl {occ.get('reclaimable', 0)}{extra} · eff free {free})"
         )
     else:
         lines.append("queue —")

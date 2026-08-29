@@ -22,7 +22,7 @@ import requests
 
 from .auth import get_token
 from mtop.config import config as cfg
-from mtop.utils import cached_background_thread, reset_cached
+from mtop.utils import cached_background_thread, cooldown, reset_cached
 
 BASE_URL = "https://api.ai.cloud.ru/public/v2"
 _cluster_lock = threading.Lock()
@@ -33,7 +33,8 @@ _last_good_inventory = {}
 _inventory_cooldown_until = 0.0
 _QUEUES_TTL = 120
 _INVENTORY_TTL = 20
-_RATE_LIMIT_COOLDOWN = 60
+_RATE_LIMIT_COOLDOWN = 120
+_GPU_IN_INSTANCE = re.compile(r"(\d+)\s*gpu", re.I)
 
 
 def _headers() -> dict:
@@ -198,9 +199,14 @@ def find_queue_id(allocation_id: str, name: str) -> str | None:
 
 def gpu_of(pod: dict) -> int:
     try:
-        return int(pod.get("limits", {}).get("gpu", 0) or 0)
+        value = int(pod.get("limits", {}).get("gpu", 0) or 0)
+        if value:
+            return value
     except (TypeError, ValueError):
-        return 0
+        pass
+    instance = pod.get("instanceType") or pod.get("instance_type") or ""
+    match = _GPU_IN_INSTANCE.search(str(instance))
+    return int(match.group(1)) if match else 0
 
 
 def task_name(pod: dict) -> str:
@@ -319,7 +325,7 @@ def _workspace_notebook_workload(item: dict) -> dict:
         "task": item.get("name") or "—",
         "node": None,
         "queue": item.get("queue_name") or "—",
-        "gpu": 0,
+        "gpu": gpu_of(item),
         "user": owner_label(item),
         "status": item.get("status") or "—",
         "description": item.get("description") or "",
@@ -393,15 +399,11 @@ def get_cluster_snapshot(
 ) -> dict:
     global _inventory_cooldown_until
     scope = (cfg.workspace_id, cfg.allocation_id)
-    inventory_scope = (
-        scope,
-        tuple(sorted(queue_names)) if queue_names else ("*",),
-    )
     now = time.time()
 
     with _cluster_lock:
         capacity = _capacity_cache.get(scope)
-        inventory = _inventory_cache.get(inventory_scope)
+        inventory = _inventory_cache.get(scope)
 
     if force or not capacity or now - capacity["updated_at"] >= 300:
         try:
@@ -419,7 +421,14 @@ def get_cluster_snapshot(
             else:
                 capacity = dict(capacity, error=str(exc))
 
-    inventory_ttl = 5 if inventory and inventory.get("incomplete") else _INVENTORY_TTL
+    rate_limited = bool(
+        inventory and inventory.get("error") and "429" in str(inventory.get("error"))
+    )
+    inventory_ttl = (
+        5
+        if inventory and inventory.get("incomplete") and not rate_limited
+        else _INVENTORY_TTL
+    )
     cooling_down = now < _inventory_cooldown_until
     if (
         not cooling_down
@@ -427,11 +436,14 @@ def get_cluster_snapshot(
     ):
         try:
             queues = list_queues(cfg.allocation_id) or []
-            if queue_names:
+            if queue_names is not None:
+                wanted = set(queue_names) | occupancy_queue_names(
+                    getattr(cfg, "queue_name", None)
+                )
                 queues = [
                     queue
                     for queue in queues
-                    if queue.get("name") in queue_names
+                    if queue.get("name") in wanted
                 ]
             errors = []
             try:
@@ -511,6 +523,8 @@ def get_cluster_snapshot(
                 ):
                     continue
                 workloads.append(_workspace_notebook_workload(item))
+            if failed_queues and any("429" in (item or "") for item in errors):
+                _inventory_cooldown_until = time.time() + _RATE_LIMIT_COOLDOWN
             inventory = {
                 "updated_at": time.time(),
                 "workloads": workloads,
@@ -518,8 +532,8 @@ def get_cluster_snapshot(
                 "error": "; ".join(errors) or None,
             }
             with _cluster_lock:
-                _inventory_cache[inventory_scope] = inventory
-                if not failed_queues:
+                _inventory_cache[scope] = inventory
+                if not failed_queues and workloads:
                     _last_good_inventory[scope] = inventory
         except requests.exceptions.RequestException as exc:
             if _is_rate_limited(exc):
@@ -535,10 +549,21 @@ def get_cluster_snapshot(
                     "error": str(exc),
                 }
             with _cluster_lock:
-                _inventory_cache[inventory_scope] = inventory
+                _inventory_cache[scope] = inventory
 
+    if inventory is None or (
+        not inventory.get("workloads")
+        and _last_good_inventory.get(scope, {}).get("workloads")
+    ):
+        good = _last_good_inventory.get(scope)
+        if good:
+            inventory = dict(
+                good,
+                incomplete=True,
+                error=(inventory or {}).get("error") or good.get("error"),
+            )
     if inventory is None:
-        inventory = _last_good_inventory.get(scope) or {
+        inventory = {
             "updated_at": 0,
             "workloads": [],
             "incomplete": True,
@@ -586,13 +611,18 @@ def get_cluster_snapshot(
     for node in nodes_by_name.values():
         pod_used = node["physical_used"]
         allocated = int(node.get("allocated") or 0)
-        node["external_gpu"] = max(0, allocated - pod_used)
-        # Prefer live pods. Do not fill 8/8 from stale ``allocated`` when the
-        # pod list is empty because of a 429 — that produced Who=? and N=0+.
-        if incomplete and pod_used > 0 and allocated > pod_used:
+        if pod_used:
+            node["external_gpu"] = max(0, allocated - pod_used)
+            if incomplete and allocated > pod_used:
+                node["physical_used"] = min(allocated, node["total"])
+            else:
+                node["physical_used"] = min(pod_used, node["total"])
+        elif allocated:
+            node["external_gpu"] = 0
             node["physical_used"] = min(allocated, node["total"])
         else:
-            node["physical_used"] = min(pod_used, node["total"])
+            node["external_gpu"] = 0
+            node["physical_used"] = 0
         node["reclaimable"] = min(node["reclaimable"], node["physical_used"])
         node["physical_free"] = node["total"] - node["physical_used"]
         node["effective_free"] = (
@@ -763,6 +793,7 @@ def reset_queue_occupancy_cache() -> None:
 
 
 @cached_background_thread(blocking_first=False)
+@cooldown(interval=20, skip_waiting_if_none=True)
 def get_queue_occupancy():
     """GPU occupancy of ``cfg.queue_name`` in the current allocation.
 
@@ -783,31 +814,197 @@ def get_queue_occupancy():
     return occupancy_from_rows(rows, queue_name, snapshot)
 
 
-def occupancy_from_rows(rows: list, queue_name: str, snapshot: dict | None = None) -> dict:
-    """Occupancy of owner-queue nodes, including overlay pods (default Jupyter, shared).
+_ACTIVE_JOB_STATUSES = {"running", "starting"}
+_ACTIVE_NB_STATUSES = {"running", "starting"}
 
-    ``jobs_used`` / ``jupyter_used`` / ``reclaimable`` are disjoint: shared-queue
-    pods are only in ``reclaimable``, so the three numbers sum to ``used``
-    (plus ``external`` when pods were missing).
+
+def jobs_gpu_on_queue(jobs, queue_name: str) -> int:
+    if not jobs or not queue_name:
+        return 0
+    total = 0
+    for job in jobs:
+        name = job.get("queue_name") or job.get("queue")
+        if name != queue_name:
+            continue
+        status = (job.get("display_status") or job.get("status") or "").lower()
+        if status not in _ACTIVE_JOB_STATUSES:
+            continue
+        try:
+            total += int(job.get("gpu_count") or job.get("gpu") or 0)
+        except (TypeError, ValueError):
+            pass
+    return total
+
+
+def apply_job_node_map(rows: list, jobs, nodes_by_job: dict) -> list:
+    """Fill empty Who from ``/jobs/{name}/nodes`` when pods did not arrive."""
+    if not rows or not jobs or not nodes_by_job:
+        return rows
+    jobs_by_name = {
+        job.get("job_name"): job for job in jobs if job.get("job_name")
+    }
+    extra_by_node = defaultdict(list)
+    for name, node_list in nodes_by_job.items():
+        job = jobs_by_name.get(name)
+        if not job or not node_list:
+            continue
+        status = (job.get("display_status") or job.get("status") or "").lower()
+        if status not in _ACTIVE_JOB_STATUSES:
+            continue
+        try:
+            gpu_total = int(job.get("gpu_count") or job.get("gpu") or 0)
+        except (TypeError, ValueError):
+            gpu_total = 0
+        gpu_each = max(1, gpu_total // len(node_list)) if gpu_total else 0
+        for node_name in node_list:
+            extra_by_node[node_name].append(
+                {
+                    "id": job.get("uid") or job.get("id") or name,
+                    "kind": "Job",
+                    "task": name,
+                    "node": node_name,
+                    "queue": job.get("queue_name") or job.get("queue") or "—",
+                    "gpu": gpu_each,
+                    "user": owner_label(
+                        job,
+                        description=job.get("job_desc"),
+                        author=job.get("job_author"),
+                    ),
+                    "status": job.get("display_status") or job.get("status") or "—",
+                    "description": job.get("job_desc") or "",
+                    "instance_type": job.get("instance_type") or "—",
+                    "namespace": job.get("namespace")
+                    or getattr(cfg, "workspace_ns", None)
+                    or "",
+                    "created_at": job.get("created_at") or "",
+                }
+            )
+    if not extra_by_node:
+        return rows
+    result = []
+    for row in rows:
+        if row.get("workloads"):
+            result.append(row)
+            continue
+        extra = extra_by_node.get(row["node"])
+        if not extra:
+            result.append(row)
+            continue
+        used = sum(item["gpu"] for item in extra)
+        total = row.get("total") or used
+        shared = getattr(cfg, "shared_queue", "shared")
+        recl = sum(item["gpu"] for item in extra if item.get("queue") == shared)
+        result.append(
+            dict(
+                row,
+                workloads=extra,
+                physical_used=min(max(row.get("physical_used") or 0, used), total),
+                reclaimable=min(recl, total),
+            )
+        )
+    return result
+
+
+def attach_jobs_to_snapshot(snapshot: dict, jobs) -> dict:
+    if not snapshot or not jobs:
+        return snapshot
+    rows = snapshot.get("nodes") or []
+    if not any(not row.get("workloads") and row.get("physical_used") for row in rows):
+        return snapshot
+    names = [
+        job.get("job_name")
+        for job in jobs
+        if job.get("job_name")
+        and (job.get("display_status") or job.get("status") or "").lower()
+        in _ACTIVE_JOB_STATUSES
+    ]
+    if not names:
+        return snapshot
+    from mtop.cloud.jobs import get_job_nodes
+
+    nodes_by_job = {}
+    with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
+        futures = {pool.submit(get_job_nodes, name): name for name in names}
+        for future in as_completed(futures):
+            name = futures[future]
+            try:
+                nodes_by_job[name] = future.result() or []
+            except Exception:
+                nodes_by_job[name] = []
+    snapshot = dict(snapshot)
+    snapshot["nodes"] = apply_job_node_map(rows, jobs, nodes_by_job)
+    return snapshot
+
+
+def occupancy_from_rows(
+    rows: list,
+    queue_name: str,
+    snapshot: dict | None = None,
+    jobs: list | None = None,
+) -> dict:
+    """Occupancy of owner-queue nodes, including overlay pods.
+
+    Empty pod inventory does not paint ``0 / N (other N)``: ``used`` follows
+    ``/nodes`` allocated, leftover is ``unknown``, and ``jobs`` can come from
+    the ``/jobs`` list. Jupyter without a node still counts if GPU is known.
     """
     shared = getattr(cfg, "shared_queue", "shared")
     workloads = [workload for row in rows for workload in row["workloads"]]
+    jobs_from_pods = sum(
+        workload["gpu"]
+        for workload in workloads
+        if workload["kind"] == "Job" and workload.get("queue") != shared
+    )
+    jupyter_ids = {
+        workload.get("id") or workload.get("task")
+        for workload in workloads
+        if workload["kind"] == "Jupyter"
+    }
+    jupyter_used = sum(
+        workload["gpu"]
+        for workload in workloads
+        if workload["kind"] == "Jupyter" and workload.get("queue") != shared
+    )
+    if snapshot:
+        for item in snapshot.get("jupyter") or []:
+            if item.get("queue") == shared:
+                continue
+            key = item.get("id") or item.get("task")
+            if key in jupyter_ids:
+                continue
+            status = (item.get("status") or "").lower()
+            if status and status not in _ACTIVE_NB_STATUSES:
+                continue
+            jupyter_used += int(item.get("gpu") or 0)
+            if key:
+                jupyter_ids.add(key)
+    reclaimable = sum(r["reclaimable"] for r in rows)
+    jobs_used = max(jobs_from_pods, jobs_gpu_on_queue(jobs, queue_name))
+    classified = jobs_used + jupyter_used + reclaimable
+    pod_used = sum(r["physical_used"] for r in rows)
+    allocated = sum(int(r.get("allocated") or 0) for r in rows)
+    total = sum(r["total"] for r in rows)
+    if workloads:
+        used = max(pod_used, classified)
+        if total:
+            used = min(used, total)
+        external = sum(int(row.get("external_gpu") or 0) for row in rows)
+        unknown = 0
+    else:
+        used = max(classified, allocated, pod_used)
+        if total:
+            used = min(used, total)
+        external = 0
+        unknown = max(0, used - classified)
     result = {
         "queue": queue_name,
-        "used": sum(r["physical_used"] for r in rows),
-        "total": sum(r["total"] for r in rows),
-        "reclaimable": sum(r["reclaimable"] for r in rows),
-        "jobs_used": sum(
-            workload["gpu"]
-            for workload in workloads
-            if workload["kind"] == "Job" and workload.get("queue") != shared
-        ),
-        "jupyter_used": sum(
-            workload["gpu"]
-            for workload in workloads
-            if workload["kind"] == "Jupyter" and workload.get("queue") != shared
-        ),
-        "external": sum(int(row.get("external_gpu") or 0) for row in rows),
+        "used": used,
+        "total": total,
+        "reclaimable": reclaimable,
+        "jobs_used": jobs_used,
+        "jupyter_used": jupyter_used,
+        "external": external,
+        "unknown": unknown,
         "nodes": len(rows),
     }
     if snapshot is not None:
@@ -817,3 +1014,32 @@ def occupancy_from_rows(rows: list, queue_name: str, snapshot: dict | None = Non
             snapshot.get("inventory_updated_at") or 0,
         )
     return result
+
+
+def refine_occupancy(occ: dict | None, jobs) -> dict | None:
+    if not occ:
+        return occ
+    listed = jobs_gpu_on_queue(jobs, occ.get("queue"))
+    if listed <= occ.get("jobs_used", 0):
+        return occ
+    occ = dict(occ)
+    extra = listed - occ.get("jobs_used", 0)
+    occ["jobs_used"] = listed
+    classified = (
+        occ["jobs_used"] + occ.get("jupyter_used", 0) + occ.get("reclaimable", 0)
+    )
+    no_pods = bool(occ.get("unknown")) or extra == listed
+    used = max(occ.get("used", 0), classified)
+    if no_pods:
+        used = max(used, occ.get("external", 0), occ.get("unknown", 0))
+    total = occ.get("total") or 0
+    if total:
+        used = min(used, total)
+    occ["used"] = used
+    leftover = max(0, used - classified)
+    if no_pods:
+        occ["unknown"] = leftover
+        occ["external"] = 0
+    else:
+        occ["external"] = max(0, occ.get("external", 0) - extra)
+    return occ

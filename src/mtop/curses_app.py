@@ -395,9 +395,8 @@ class JobMonitor:
             allowed_queues,
             job_labels,
             job_authors,
+            self.all_jobs_data,
         )
-        reset_cached(nodes.get_queue_occupancy)
-        self.queue_occupancy = None
         self.stdscr.nodelay(False)
         self.stdscr.timeout(200)
         self.draw_main_screen()
@@ -629,6 +628,8 @@ class JobMonitor:
             ]
             if occ.get("reclaimable"):
                 breakdown.append(f"shared {occ['reclaimable']}")
+            if occ.get("unknown"):
+                breakdown.append(f"unknown {occ['unknown']}")
             if occ.get("external"):
                 breakdown.append(f"other {occ['external']}")
             queue_usage += f" ({', '.join(breakdown)})"
@@ -811,7 +812,10 @@ class JobMonitor:
                 try:
                     occupancy = nodes.get_queue_occupancy()
                     if occupancy is not None:
-                        self.queue_occupancy = occupancy
+                        self.queue_occupancy = nodes.refine_occupancy(
+                            occupancy,
+                            self.all_jobs_data,
+                        )
                 except Exception as exc:
                     logging.warning("queue occupancy refresh failed: %s", exc)
 

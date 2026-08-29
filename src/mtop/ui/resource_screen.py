@@ -36,8 +36,8 @@ def _occupants(row):
             seen.add(user)
             users.append(user)
     text = ",".join(users)
-    if row.get("external_gpu"):
-        text = f"{text},?" if text else "?"
+    if row.get("external_gpu") and users:
+        text = f"{text},?"
     return text
 
 
@@ -137,6 +137,16 @@ def _read_query(stdscr, current, on_change=None):
     return current
 
 
+def _node_queue_names(row):
+    names = set()
+    if row.get("queue"):
+        names.add(row["queue"])
+    for item in row.get("workloads") or []:
+        if item.get("queue"):
+            names.add(item["queue"])
+    return names
+
+
 def _filter_nodes(rows, query, occupancy, kind, queue):
     result = []
     query = query.lower()
@@ -152,7 +162,7 @@ def _filter_nodes(rows, query, occupancy, kind, queue):
             continue
         if occupancy == "free" and used:
             continue
-        if queue != "ALL" and row["queue"] != queue:
+        if queue != "ALL" and queue not in _node_queue_names(row):
             continue
         if kind != "ALL" and not any(item["kind"] == kind for item in workloads):
             continue
@@ -218,25 +228,18 @@ def _draw_tabs(stdscr, mode, width):
 
 
 def _draw_nodes(stdscr, rows, selected, start_row, width, height):
-    who_w = max(12, width - 76)
-    header = (
-        f"{'Node':<22} {'Queue':<16} {'Used':>7} {'Free':>5} "
-        f"{'Eff':>5} {'N':>3} {'Who':<{who_w}}"
-    )
+    who_w = max(16, width - 56)
+    header = f"{'Node':<22} {'Queue':<16} {'Used':>7}     {'Who':<{who_w}}"
     stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(3))
     visible = max(1, height - start_row - 2)
     offset = max(0, selected - visible + 1)
     for index, row in enumerate(rows[offset : offset + visible], start=offset):
         used = f"{row['physical_used']}/{row['total']}"
-        workload_count = str(len(row["workloads"]))
-        if row.get("external_gpu"):
-            workload_count += "+"
         who = truncate_text(_occupants(row) or "—", who_w)
         text = (
             f"{truncate_text(row['node'], 22):<22} "
             f"{truncate_text(row['queue'], 16):<16} "
-            f"{used:>7} {row['physical_free']:>5} "
-            f"{row['effective_free']:>5} {workload_count:>3} {who:<{who_w}}"
+            f"{used:>7}     {who:<{who_w}}"
         )
         attr = curses.color_pair(1) if index == selected else curses.color_pair(2)
         try:
@@ -630,6 +633,7 @@ def show_resource_screen(
     allowed_queues=None,
     job_labels=None,
     job_authors=None,
+    jobs=None,
 ):
     mode = initial_mode
     allowed_queues = (
@@ -637,6 +641,7 @@ def show_resource_screen(
     )
     job_labels = dict(job_labels or {})
     job_authors = dict(job_authors or {})
+    jobs = list(jobs or [])
     snapshot = None
     selected = {"nodes": 0, "jupyter": 0}
     query = {"nodes": "", "jupyter": ""}
@@ -659,15 +664,15 @@ def show_resource_screen(
 
         def worker():
             try:
-                queue_names = (
-                    None
-                    if allowed_queues is None
-                    else allowed_queues | nodes.overlay_queue_names()
-                )
-                data = nodes.get_cluster_snapshot(
-                    allocation_name,
-                    force=force,
-                    queue_names=queue_names,
+                data = nodes.attach_jobs_to_snapshot(
+                    nodes.get_cluster_snapshot(
+                        allocation_name,
+                        force=force,
+                        queue_names=nodes.occupancy_queue_names(
+                            getattr(cfg, "queue_name", None)
+                        ),
+                    ),
+                    jobs,
                 )
             except Exception as exc:
                 data = {
@@ -796,9 +801,15 @@ def show_resource_screen(
                     for row in all_rows
                     if jupyter_visible(row, allowed_queues, owner_nodes)
                 ]
-            queues = ["ALL"] + sorted(
-                {row["queue"] for row in all_rows if row.get("queue")}
-            )
+            if mode == "nodes":
+                queues = ["ALL"] + sorted(
+                    {name for row in all_rows for name in _node_queue_names(row)}
+                    | nodes.overlay_queue_names()
+                )
+            else:
+                queues = ["ALL"] + sorted(
+                    {row["queue"] for row in all_rows if row.get("queue")}
+                )
             queue_index[mode] %= len(queues)
             queue = queues[queue_index[mode]]
             if mode == "nodes":
