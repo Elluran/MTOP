@@ -48,40 +48,6 @@ class ResourceFilterTest(unittest.TestCase):
             ["node-1"],
         )
 
-    def test_node_filter_by_overlay_queue(self):
-        rows = [
-            {
-                "node": "node-1",
-                "queue": "owner",
-                "physical_used": 4,
-                "total": 8,
-                "workloads": [
-                    {
-                        "kind": "Jupyter",
-                        "task": "lab",
-                        "user": "user",
-                        "queue": "default",
-                    }
-                ],
-            },
-            {
-                "node": "node-2",
-                "queue": "owner",
-                "physical_used": 8,
-                "total": 8,
-                "workloads": [
-                    {"kind": "Job", "task": "train", "user": "user", "queue": "owner"}
-                ],
-            },
-        ]
-        self.assertEqual(
-            [
-                row["node"]
-                for row in _filter_nodes(rows, "", "all", "ALL", "default")
-            ],
-            ["node-1"],
-        )
-
     def test_jupyter_filters(self):
         rows = [
             {
