@@ -175,7 +175,7 @@ def _queue_occ():
         if not rows and snapshot.get("error"):
             return None
         occ = nodes.occupancy_from_rows(rows, queue_name)
-    if occ and occ.get("jobs_used", 0) == 0:
+    if occ:
         try:
             occ = nodes.refine_occupancy(occ, fetch_jobs(["Running", "Starting"]))
         except Exception:

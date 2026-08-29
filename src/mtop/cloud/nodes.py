@@ -11,12 +11,14 @@ occupancy summary is cached with a long cooldown / background refresh.
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from pathlib import Path
 
 import requests
 
@@ -35,6 +37,120 @@ _QUEUES_TTL = 120
 _INVENTORY_TTL = 45
 _RATE_LIMIT_COOLDOWN = 120
 _GPU_IN_INSTANCE = re.compile(r"(\d+)\s*gpu", re.I)
+_DISK_TTL = 3600
+_ACTIVE_JOB_STATUSES = {"running", "starting"}
+_ACTIVE_NB_STATUSES = {"running", "starting"}
+
+
+def _inventory_disk_path() -> Path:
+    return Path(cfg.config_path).parent / ".mtop-inventory.json"
+
+
+def _disk_has_nodes(inventory) -> bool:
+    return any(item.get("node") for item in (inventory or {}).get("workloads") or [])
+
+
+def _read_disk() -> dict:
+    try:
+        data = json.loads(_inventory_disk_path().read_text())
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_disk(payload: dict) -> None:
+    try:
+        _inventory_disk_path().write_text(json.dumps(payload, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def _load_disk_inventory(scope) -> None:
+    global _inventory_cooldown_until
+    data = _read_disk()
+    if not data:
+        return
+    if data.get("workspace_id") != scope[0] or data.get("allocation_id") != scope[1]:
+        return
+    cooldown = float(data.get("cooldown_until") or 0)
+    if cooldown > _inventory_cooldown_until:
+        _inventory_cooldown_until = cooldown
+    if _last_good_inventory.get(scope, {}).get("workloads"):
+        return
+    if time.time() - float(data.get("saved_at") or 0) > _DISK_TTL:
+        return
+    inventory = data.get("inventory") or {}
+    if _disk_has_nodes(inventory):
+        _last_good_inventory[scope] = inventory
+
+
+def _save_disk_inventory(scope, inventory) -> None:
+    if not _disk_has_nodes(inventory):
+        return
+    data = _read_disk()
+    data.update(
+        {
+            "workspace_id": scope[0],
+            "allocation_id": scope[1],
+            "saved_at": time.time(),
+            "cooldown_until": max(
+                float(data.get("cooldown_until") or 0),
+                _inventory_cooldown_until,
+            ),
+            "inventory": {
+                "updated_at": inventory.get("updated_at"),
+                "workloads": inventory.get("workloads"),
+                "incomplete": inventory.get("incomplete"),
+                "error": inventory.get("error"),
+            },
+        }
+    )
+    _write_disk(data)
+
+
+def _save_disk_cooldown(scope) -> None:
+    data = _read_disk()
+    if not _disk_has_nodes(data.get("inventory")):
+        data.pop("inventory", None)
+        data.pop("saved_at", None)
+    data.update(
+        {
+            "workspace_id": scope[0],
+            "allocation_id": scope[1],
+            "cooldown_until": _inventory_cooldown_until,
+        }
+    )
+    _write_disk(data)
+
+
+def _load_job_nodes(scope) -> dict:
+    data = _read_disk()
+    if data.get("workspace_id") != scope[0] or data.get("allocation_id") != scope[1]:
+        return {}
+    stored = data.get("job_nodes") or {}
+    return {
+        name: list(nodes)
+        for name, nodes in stored.items()
+        if name and nodes
+    }
+
+
+def _save_job_nodes(scope, nodes_by_job: dict) -> None:
+    if not nodes_by_job:
+        return
+    data = _read_disk()
+    merged = dict(data.get("job_nodes") or {})
+    merged.update(
+        {name: list(nodes) for name, nodes in nodes_by_job.items() if name and nodes}
+    )
+    data.update(
+        {
+            "workspace_id": scope[0],
+            "allocation_id": scope[1],
+            "job_nodes": merged,
+        }
+    )
+    _write_disk(data)
 
 
 def _headers() -> dict:
@@ -58,6 +174,13 @@ def _is_rate_limited(exc: BaseException) -> bool:
     if getattr(response, "status_code", None) == 429:
         return True
     return "429" in str(exc)
+
+
+def _rate_limit_wait(text) -> float:
+    blob = str(text).lower()
+    if "per 1 day" in blob or "per day" in blob:
+        return 3600.0
+    return float(_RATE_LIMIT_COOLDOWN)
 
 
 def get_allocation_nodes(allocation_id: str) -> dict:
@@ -289,7 +412,7 @@ def _workload(item: dict, kind: str, queue_name: str) -> dict:
         "id": item.get("id") or item.get("uid"),
         "kind": kind,
         "task": task_name(item),
-        "node": item.get("node_name"),
+        "node": _pod_node(item),
         "queue": item.get("queue_name") or queue_name,
         "gpu": gpu_of(item),
         "user": owner_label(item),
@@ -359,20 +482,46 @@ def _notebook_meta(item: dict, notebook_by_id: dict, notebook_by_name: dict) -> 
     return metadata
 
 
+def _identity_keys(item: dict) -> set[str]:
+    keys = set()
+    for raw in (
+        item.get("id"),
+        item.get("uid"),
+        item.get("task"),
+        item.get("name"),
+        item.get("job_name"),
+    ):
+        if not raw:
+            continue
+        text = str(raw)
+        keys.add(text)
+        keys.add(task_name({"name": text}))
+        if text.endswith("-0"):
+            keys.add(text[:-2])
+    keys.discard("")
+    return keys
+
+
+def _pod_node(item: dict) -> str | None:
+    return item.get("node_name") or item.get("node") or None
+
+
 def _is_notebook_pod(
     item: dict,
     notebook_ids: set,
     notebook_by_name: dict,
     queue_name: str,
 ) -> bool:
-    if item.get("job_name"):
+    if item.get("id") in notebook_ids or item.get("uid") in notebook_ids:
+        return True
+    if _identity_keys(item) & set(notebook_by_name):
+        return True
+    job_name = item.get("job_name") or ""
+    if job_name.startswith("lm-mpi-job"):
         return False
-    if item.get("id") in notebook_ids:
+    if queue_name == getattr(cfg, "default_queue", "default"):
         return True
-    name = item.get("name") or ""
-    if name in notebook_by_name or task_name(item) in notebook_by_name:
-        return True
-    return queue_name == getattr(cfg, "default_queue", "default")
+    return not job_name
 
 
 def _fetch_queue_inventory(
@@ -395,7 +544,7 @@ def _fetch_queue_inventory(
     seen = set()
     pods = get_queue_pods(queue_id) or []
     for item in pods:
-        if not item.get("node_name"):
+        if not _pod_node(item):
             continue
         pod_id = item.get("id")
         if pod_id and pod_id in seen:
@@ -431,10 +580,20 @@ def get_cluster_snapshot(
     global _inventory_cooldown_until
     scope = (cfg.workspace_id, cfg.allocation_id)
     now = time.time()
+    _load_disk_inventory(scope)
 
     with _cluster_lock:
         capacity = _capacity_cache.get(scope)
         inventory = _inventory_cache.get(scope)
+        good = _last_good_inventory.get(scope)
+        if _disk_has_nodes(good) and (
+            not inventory or not _disk_has_nodes(inventory)
+        ):
+            inventory = dict(
+                good,
+                incomplete=True,
+                error=(inventory or {}).get("error"),
+            )
 
     if force or not capacity or now - capacity["updated_at"] >= 300:
         try:
@@ -455,11 +614,16 @@ def get_cluster_snapshot(
     rate_limited = bool(
         inventory and inventory.get("error") and "429" in str(inventory.get("error"))
     )
-    inventory_ttl = (
-        5
-        if inventory and inventory.get("incomplete") and not rate_limited
-        else _INVENTORY_TTL
-    )
+    # Fast retry only when we have no Who/Jupyter pods at all. Otherwise 5s
+    # retries burn the daily quota and the next launch is empty again.
+    inventory_ttl = _INVENTORY_TTL
+    if (
+        inventory
+        and inventory.get("incomplete")
+        and not rate_limited
+        and not inventory.get("workloads")
+    ):
+        inventory_ttl = 5
     cooling_down = now < _inventory_cooldown_until
     if (
         not cooling_down
@@ -509,23 +673,25 @@ def get_cluster_snapshot(
             queues = sorted(queues, key=_queue_order)
             workloads = []
             failed_queues = set()
-            with ThreadPoolExecutor(max_workers=min(3, max(1, len(queues)))) as pool:
-                futures = {
-                    pool.submit(
-                        _fetch_queue_inventory,
-                        queue,
-                        notebook_by_id,
-                        notebook_by_name,
-                    ): queue
-                    for queue in queues
-                }
-                for future in as_completed(futures):
-                    try:
-                        workloads.extend(future.result())
-                    except Exception as exc:
-                        queue_name = futures[future].get("name") or "—"
-                        failed_queues.add(queue_name)
-                        errors.append(f"{queue_name}: {exc}")
+            # Sequential: one 429 used to take down owner+shared+default at once
+            # and leave Who/Jupyter empty until the daily quota recovered.
+            for index, queue in enumerate(queues):
+                try:
+                    workloads.extend(
+                        _fetch_queue_inventory(
+                            queue, notebook_by_id, notebook_by_name
+                        )
+                    )
+                except Exception as exc:
+                    queue_name = queue.get("name") or "—"
+                    failed_queues.add(queue_name)
+                    errors.append(f"{queue_name}: {exc}")
+                    if _is_rate_limited(exc):
+                        for rest in queues[index + 1 :]:
+                            rest_name = rest.get("name") or "—"
+                            failed_queues.add(rest_name)
+                            errors.append(f"{rest_name}: skipped after 429")
+                        break
             # Keep the previous slice for queues that failed this round so the UI
             # does not flicker to zero — but mark the cache incomplete so the
             # next caller retries soon instead of freezing stale shared/job
@@ -537,21 +703,10 @@ def get_cluster_snapshot(
                     for item in inventory.get("workloads", [])
                     if item.get("queue") in failed_queues
                 )
-            active_notebook_ids = {
-                item.get("id")
-                for item in workloads
-                if item.get("kind") == "Jupyter" and item.get("id")
-            }
-            active_notebook_names = {
-                item.get("task")
-                for item in workloads
-                if item.get("kind") == "Jupyter" and item.get("task")
-            }
-            active_notebook_names.update(
-                task_name({"name": name})
-                for name in list(active_notebook_names)
-                if name
-            )
+            active_keys = set()
+            for item in workloads:
+                if item.get("kind") == "Jupyter":
+                    active_keys.update(_identity_keys(item))
             for item in notebook_metadata:
                 if (
                     item.get("allocation_id")
@@ -568,15 +723,21 @@ def get_cluster_snapshot(
                     continue
                 notebook_id = item.get("uid") or item.get("id")
                 notebook_name = item.get("name")
-                if (
-                    notebook_id in active_notebook_ids
-                    or notebook_name in active_notebook_names
-                    or task_name({"name": notebook_name or ""}) in active_notebook_names
-                ):
+                if _identity_keys(
+                    {"id": notebook_id, "uid": notebook_id, "name": notebook_name}
+                ) & active_keys:
+                    continue
+                status = (item.get("status") or "").lower()
+                # Running notebooks have no node in /notebooks. Showing them
+                # produces an empty Node column; pods are the source of truth.
+                if status in _ACTIVE_NB_STATUSES:
                     continue
                 workloads.append(_workspace_notebook_workload(item))
             if failed_queues and any("429" in (item or "") for item in errors):
-                _inventory_cooldown_until = time.time() + _RATE_LIMIT_COOLDOWN
+                _inventory_cooldown_until = time.time() + _rate_limit_wait(
+                    "; ".join(errors)
+                )
+                _save_disk_cooldown(scope)
             inventory = {
                 "updated_at": time.time(),
                 "workloads": workloads,
@@ -585,11 +746,21 @@ def get_cluster_snapshot(
             }
             with _cluster_lock:
                 _inventory_cache[scope] = inventory
-                if workloads:
+                previous = _last_good_inventory.get(scope) or {}
+                new_noded = sum(1 for item in workloads if item.get("node"))
+                prev_noded = sum(
+                    1 for item in previous.get("workloads") or [] if item.get("node")
+                )
+                keep_as_last_good = new_noded > 0 and (
+                    not inventory["incomplete"] or new_noded >= prev_noded
+                )
+                if keep_as_last_good:
                     _last_good_inventory[scope] = inventory
+                    _save_disk_inventory(scope, inventory)
         except requests.exceptions.RequestException as exc:
             if _is_rate_limited(exc):
-                _inventory_cooldown_until = time.time() + _RATE_LIMIT_COOLDOWN
+                _inventory_cooldown_until = time.time() + _rate_limit_wait(exc)
+                _save_disk_cooldown(scope)
             fallback = inventory or _last_good_inventory.get(scope)
             if fallback:
                 inventory = dict(fallback, incomplete=True, error=str(exc))
@@ -603,17 +774,28 @@ def get_cluster_snapshot(
             with _cluster_lock:
                 _inventory_cache[scope] = inventory
 
-    if inventory is None or (
-        not inventory.get("workloads")
-        and _last_good_inventory.get(scope, {}).get("workloads")
+    fetch_failed = bool(
+        inventory
+        and (
+            inventory.get("incomplete")
+            or inventory.get("error")
+            or cooling_down
+        )
+    )
+    good = _last_good_inventory.get(scope)
+    if (
+        good
+        and _disk_has_nodes(good)
+        and (
+            inventory is None
+            or (fetch_failed and not _disk_has_nodes(inventory))
+        )
     ):
-        good = _last_good_inventory.get(scope)
-        if good:
-            inventory = dict(
-                good,
-                incomplete=True,
-                error=(inventory or {}).get("error") or good.get("error"),
-            )
+        inventory = dict(
+            good,
+            incomplete=True,
+            error=(inventory or {}).get("error") or good.get("error"),
+        )
     if inventory is None:
         inventory = {
             "updated_at": 0,
@@ -686,39 +868,50 @@ def get_cluster_snapshot(
         nodes_by_name.values(),
         key=lambda item: (item["physical_used"] == 0, item["queue"], item["node"]),
     )
-    jupyter = sorted(
-        (
-            workload
-            for workload in inventory.get("workloads", [])
-            if workload["kind"] == "Jupyter"
-        ),
-        key=lambda item: (item["status"].lower() != "running", item["task"]),
-    )
+    jupyter = [
+        dict(workload)
+        for workload in inventory.get("workloads", [])
+        if workload["kind"] == "Jupyter"
+    ]
     node_by_key = {}
     for item in jupyter:
         if item.get("node"):
-            for key in (
-                item.get("id"),
-                item.get("task"),
-                task_name({"name": item.get("task") or ""}),
-            ):
-                if key:
-                    node_by_key[key] = item["node"]
+            for key in _identity_keys(item):
+                node_by_key[key] = item["node"]
     for item in jupyter:
         if not item.get("node"):
-            item["node"] = (
-                node_by_key.get(item.get("id"))
-                or node_by_key.get(item.get("task"))
-                or node_by_key.get(task_name({"name": item.get("task") or ""}))
-            )
+            for key in _identity_keys(item):
+                if key in node_by_key:
+                    item["node"] = node_by_key[key]
+                    break
     deduped = {}
     for item in jupyter:
-        key = item.get("id") or task_name({"name": item.get("task") or ""}) or item.get("task")
+        keys = _identity_keys(item)
+        prev_key = next((key for key in keys if key in deduped), None)
+        key = prev_key or item.get("id") or item.get("task")
         prev = deduped.get(key)
         if not prev or (item.get("node") and not prev.get("node")):
+            if prev_key:
+                deduped.pop(prev_key, None)
             deduped[key] = item
+            for extra in keys:
+                if extra != key:
+                    deduped[extra] = item
+    unique = []
+    seen_rows = set()
+    for item in deduped.values():
+        marker = id(item)
+        if marker in seen_rows:
+            continue
+        seen_rows.add(marker)
+        unique.append(item)
     jupyter = sorted(
-        deduped.values(),
+        (
+            item
+            for item in unique
+            if item.get("node")
+            or (item.get("status") or "").lower() not in _ACTIVE_NB_STATUSES
+        ),
         key=lambda item: (item["status"].lower() != "running", item["task"]),
     )
     return {
@@ -893,10 +1086,6 @@ def get_queue_occupancy():
     return occupancy_from_rows(rows, queue_name, snapshot)
 
 
-_ACTIVE_JOB_STATUSES = {"running", "starting"}
-_ACTIVE_NB_STATUSES = {"running", "starting"}
-
-
 def jobs_gpu_on_queue(jobs, queue_name: str) -> int:
     if not jobs or not queue_name:
         return 0
@@ -962,21 +1151,23 @@ def apply_job_node_map(rows: list, jobs, nodes_by_job: dict) -> list:
         return rows
     result = []
     for row in rows:
-        if row.get("workloads"):
-            result.append(row)
-            continue
-        extra = extra_by_node.get(row["node"])
+        extra = extra_by_node.get(row["node"]) or []
+        current = list(row.get("workloads") or [])
+        if current:
+            seen = {item.get("task") for item in current}
+            extra = [item for item in extra if item.get("task") not in seen]
         if not extra:
             result.append(row)
             continue
-        used = sum(item["gpu"] for item in extra)
+        workloads = current + extra
+        used = sum(item["gpu"] for item in workloads)
         total = row.get("total") or used
         shared = getattr(cfg, "shared_queue", "shared")
-        recl = sum(item["gpu"] for item in extra if item.get("queue") == shared)
+        recl = sum(item["gpu"] for item in workloads if item.get("queue") == shared)
         result.append(
             dict(
                 row,
-                workloads=extra,
+                workloads=workloads,
                 physical_used=min(max(row.get("physical_used") or 0, used), total),
                 reclaimable=min(recl, total),
             )
@@ -985,6 +1176,11 @@ def apply_job_node_map(rows: list, jobs, nodes_by_job: dict) -> list:
 
 
 def attach_jobs_to_snapshot(snapshot: dict, jobs) -> dict:
+    """Fill empty Who from ``/jobs/{name}/nodes`` when pods did not arrive.
+
+    This endpoint is a different quota from ``/queues/.../pods``. Use it even
+    after a pods 429 — otherwise owner/shared jobs sit on 8/8 nodes as ``—``.
+    """
     if not snapshot or not jobs:
         return snapshot
     rows = snapshot.get("nodes") or []
@@ -1003,17 +1199,43 @@ def attach_jobs_to_snapshot(snapshot: dict, jobs) -> dict:
         return snapshot
     from mtop.cloud.jobs import get_job_nodes
 
-    nodes_by_job = {}
-    with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
-        futures = {pool.submit(get_job_nodes, name): name for name in names}
-        for future in as_completed(futures):
-            name = futures[future]
-            try:
-                nodes_by_job[name] = future.result() or []
-            except Exception:
-                nodes_by_job[name] = []
+    scope = (cfg.workspace_id, cfg.allocation_id)
+    nodes_by_job = _load_job_nodes(scope)
+    missing = [name for name in names if not nodes_by_job.get(name)]
+    for name in missing:
+        try:
+            nodes_by_job[name] = get_job_nodes(name) or []
+        except Exception as exc:
+            nodes_by_job[name] = []
+            if _is_rate_limited(exc):
+                break
+    _save_job_nodes(
+        scope,
+        {name: nodes_by_job[name] for name in names if nodes_by_job.get(name)},
+    )
     snapshot = dict(snapshot)
     snapshot["nodes"] = apply_job_node_map(rows, jobs, nodes_by_job)
+    noded = [
+        dict(item)
+        for row in snapshot["nodes"]
+        for item in row.get("workloads") or []
+        if item.get("node")
+    ]
+    if noded:
+        previous = _last_good_inventory.get(scope) or {}
+        prev_noded = sum(
+            1 for item in previous.get("workloads") or [] if item.get("node")
+        )
+        if len(noded) > prev_noded:
+            inventory = {
+                "updated_at": time.time(),
+                "workloads": noded,
+                "incomplete": True,
+                "error": snapshot.get("error"),
+            }
+            with _cluster_lock:
+                _last_good_inventory[scope] = inventory
+            _save_disk_inventory(scope, inventory)
     return snapshot
 
 
@@ -1026,8 +1248,8 @@ def occupancy_from_rows(
     """Occupancy of owner-queue nodes, including overlay pods.
 
     Empty pod inventory does not paint ``0 / N (other N)``: ``used`` follows
-    ``/nodes`` allocated, leftover is ``unknown``, and ``jobs`` can come from
-    the ``/jobs`` list. Jupyter without a node still counts if GPU is known.
+    ``/nodes`` allocated, ``jobs``/``shared`` come from the ``/jobs`` list, and
+    leftover after those is counted as Jupyter (default notebooks).
     """
     shared = getattr(cfg, "shared_queue", "shared")
     workloads = [workload for row in rows for workload in row["workloads"]]
@@ -1074,15 +1296,11 @@ def occupancy_from_rows(
     if total:
         used = min(used, total)
     leftover = max(0, used - classified)
-    if workloads:
-        external = min(
-            leftover,
-            sum(int(row.get("external_gpu") or 0) for row in rows),
-        )
-        unknown = max(0, leftover - external)
-    else:
-        external = 0
-        unknown = leftover
+    if jobs is not None:
+        jupyter_used += leftover
+        leftover = 0
+    unknown = leftover
+    external = 0
     result = {
         "queue": queue_name,
         "used": used,
@@ -1110,24 +1328,20 @@ def refine_occupancy(occ: dict | None, jobs) -> dict | None:
     listed = jobs_gpu_on_queue(jobs, occ.get("queue"))
     shared_listed = jobs_gpu_on_queue(jobs, shared)
     occ = dict(occ)
-    changed = False
     if listed > occ.get("jobs_used", 0):
         occ["jobs_used"] = listed
-        changed = True
     if shared_listed > occ.get("reclaimable", 0):
         occ["reclaimable"] = shared_listed
-        changed = True
-    if not changed:
-        return occ
     classified = (
         occ["jobs_used"] + occ.get("jupyter_used", 0) + occ.get("reclaimable", 0)
     )
-    used = max(occ.get("used", 0), classified, occ.get("unknown", 0), occ.get("external", 0))
+    used = max(occ.get("used", 0), classified)
     total = occ.get("total") or 0
     if total:
         used = min(used, total)
     occ["used"] = used
     leftover = max(0, used - classified)
-    occ["unknown"] = leftover
+    occ["jupyter_used"] = occ.get("jupyter_used", 0) + leftover
+    occ["unknown"] = 0
     occ["external"] = 0
     return occ

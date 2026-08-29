@@ -677,7 +677,11 @@ def show_resource_screen(
                 )
                 with refresh_lock:
                     refresh["data"] = data
-                data = nodes.attach_jobs_to_snapshot(data, jobs)
+                if any(
+                    not row.get("workloads") and row.get("physical_used")
+                    for row in data.get("nodes") or []
+                ):
+                    data = nodes.attach_jobs_to_snapshot(data, jobs)
             except Exception as exc:
                 data = data or {
                     "nodes": [],
