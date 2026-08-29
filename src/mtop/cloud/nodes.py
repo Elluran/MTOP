@@ -350,35 +350,69 @@ def _merge_notebook_metadata(item: dict, metadata: dict) -> dict:
     return merged
 
 
+def _notebook_meta(item: dict, notebook_by_id: dict, notebook_by_name: dict) -> dict:
+    metadata = notebook_by_id.get(item.get("id") or item.get("uid")) or {}
+    if not metadata:
+        metadata = notebook_by_name.get(item.get("name") or "") or {}
+    if not metadata:
+        metadata = notebook_by_name.get(task_name(item)) or {}
+    return metadata
+
+
+def _is_notebook_pod(
+    item: dict,
+    notebook_ids: set,
+    notebook_by_name: dict,
+    queue_name: str,
+) -> bool:
+    if item.get("job_name"):
+        return False
+    if item.get("id") in notebook_ids:
+        return True
+    name = item.get("name") or ""
+    if name in notebook_by_name or task_name(item) in notebook_by_name:
+        return True
+    return queue_name == getattr(cfg, "default_queue", "default")
+
+
 def _fetch_queue_inventory(
     queue: dict,
     notebook_by_id: dict | None = None,
     notebook_by_name: dict | None = None,
 ) -> list[dict]:
+    """Pods first. Queue /notebooks 429 must not drop Who or Jupyter nodes."""
     queue_id = queue.get("id")
     queue_name = queue.get("name") or "—"
     if not queue_id:
         return []
-    notebooks = get_queue_notebooks(queue_id) or []
     notebook_by_id = notebook_by_id or {}
     notebook_by_name = notebook_by_name or {}
-    enriched_notebooks = []
-    for item in notebooks:
-        metadata = notebook_by_id.get(item.get("id") or item.get("uid")) or {}
-        if not metadata:
-            metadata = notebook_by_name.get(item.get("name") or "") or {}
-        enriched_notebooks.append(_merge_notebook_metadata(item, metadata))
-    notebook_ids = {item.get("id") for item in notebooks if item.get("id")}
-    workloads = [
-        _workload(item, "Jupyter", queue_name)
-        for item in enriched_notebooks
-        if item.get("node_name")
-    ]
-    workloads.extend(
-        _workload(item, "Job", queue_name)
-        for item in (get_queue_pods(queue_id) or [])
-        if item.get("node_name") and item.get("id") not in notebook_ids
-    )
+    # Do not call /queues/{id}/notebooks here: it 429s and used to abort the
+    # whole queue, dropping live /pods (Who + Jupyter node). Workspace
+    # notebook ids are enough to mark notebook pods.
+    notebook_ids = {k for k in notebook_by_id if k}
+    workloads = []
+    seen = set()
+    try:
+        pods = get_queue_pods(queue_id) or []
+    except Exception:
+        pods = []
+    for item in pods:
+        if not item.get("node_name"):
+            continue
+        pod_id = item.get("id")
+        if pod_id and pod_id in seen:
+            continue
+        meta = _notebook_meta(item, notebook_by_id, notebook_by_name)
+        item = _merge_notebook_metadata(item, meta)
+        kind = (
+            "Jupyter"
+            if _is_notebook_pod(item, notebook_ids, notebook_by_name, queue_name)
+            else "Job"
+        )
+        workloads.append(_workload(item, kind, queue_name))
+        if pod_id:
+            seen.add(pod_id)
     return workloads
 
 
@@ -478,23 +512,23 @@ def get_cluster_snapshot(
             queues = sorted(queues, key=_queue_order)
             workloads = []
             failed_queues = set()
-            # One queue at a time. Parallel /pods+/notebooks is what 429s and
-            # drops shared/default Who plus Jupyter node names.
-            for queue in queues:
-                try:
-                    workloads.extend(
-                        _fetch_queue_inventory(
-                            queue,
-                            notebook_by_id,
-                            notebook_by_name,
-                        )
-                    )
-                except Exception as exc:
-                    queue_name = queue.get("name") or "—"
-                    failed_queues.add(queue_name)
-                    errors.append(f"{queue_name}: {exc}")
-                    if "429" in str(exc):
-                        break
+            with ThreadPoolExecutor(max_workers=min(3, max(1, len(queues)))) as pool:
+                futures = {
+                    pool.submit(
+                        _fetch_queue_inventory,
+                        queue,
+                        notebook_by_id,
+                        notebook_by_name,
+                    ): queue
+                    for queue in queues
+                }
+                for future in as_completed(futures):
+                    try:
+                        workloads.extend(future.result())
+                    except Exception as exc:
+                        queue_name = futures[future].get("name") or "—"
+                        failed_queues.add(queue_name)
+                        errors.append(f"{queue_name}: {exc}")
             # Keep the previous slice for queues that failed this round so the UI
             # does not flicker to zero — but mark the cache incomplete so the
             # next caller retries soon instead of freezing stale shared/job
