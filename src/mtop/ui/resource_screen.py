@@ -250,10 +250,11 @@ def _draw_nodes(stdscr, rows, selected, start_row, width, height):
 def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
     name_w = 36
     desc_w = 14
+    owner_w = 22
     header = (
         f"{'Name':<{name_w}} {'Description':<{desc_w}} {'Status':<10} "
         f"{'Node':<16} {'GPU':>3} {'Queue':<14} {'Node Queue':<14} "
-        f"{'Created':<11}"
+        f"{'Owner':<{owner_w}} {'Created':<11}"
     )
     stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(3))
     visible = max(1, height - start_row - 2)
@@ -268,6 +269,7 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
             f"{truncate_text(row['node'] or '—', 16):<16} "
             f"{row['gpu']:>3} {truncate_text(row['queue'], 14):<14} "
             f"{truncate_text(row.get('node_queue') or '—', 14):<14} "
+            f"{truncate_text(row.get('user') or '—', owner_w):<{owner_w}} "
             f"{_created(row.get('created_at')):<11}"
         )
         try:

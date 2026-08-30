@@ -1,8 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 from mtop.config import config as cfg
 from mtop.ui.resource_screen import (
     _created,
+    _draw_jupyter,
     _filter_jupyter,
     _filter_nodes,
     _node_visible,
@@ -13,6 +15,33 @@ from mtop.ui.resource_screen import (
 
 
 class ResourceFilterTest(unittest.TestCase):
+    def test_jupyter_table_renders_owner_column(self):
+        class Screen:
+            def __init__(self):
+                self.lines = []
+
+            def addstr(self, y, x, text, *_args):
+                self.lines.append((y, x, text))
+
+        screen = Screen()
+        row = {
+            "task": "notebook",
+            "description": "research",
+            "status": "Running",
+            "node": "node-1",
+            "gpu": 2,
+            "queue": "default",
+            "node_queue": "owner",
+            "user": "researcher@team.ru",
+            "created_at": "2026-08-30T09:15:00Z",
+        }
+
+        with patch("mtop.ui.resource_screen.curses.color_pair", return_value=0):
+            _draw_jupyter(screen, [row], 0, 0, 200, 10)
+
+        self.assertIn("Owner", screen.lines[0][2])
+        self.assertIn("researcher@team.ru", screen.lines[1][2])
+
     def test_node_filters(self):
         rows = [
             {
