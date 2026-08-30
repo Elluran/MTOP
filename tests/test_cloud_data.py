@@ -1,3 +1,4 @@
+import json
 import tempfile
 import time
 import unittest
@@ -9,6 +10,7 @@ import requests
 from mtop.cloud import jobs
 from mtop.cloud.jobs import (
     _fetch_queue_priorities,
+    api_statuses_for_selection,
     enrich_job_priorities,
     jobs_from_list_response,
 )
@@ -19,6 +21,7 @@ from mtop.cloud.monitoring import (
 )
 from mtop.cloud import nodes
 from mtop.cloud.nodes import _node_allocated_gpu, _node_total_gpu, gpu_of, owner_label, task_name
+from mtop.utils import reset_cached
 
 
 class CloudDataTest(unittest.TestCase):
@@ -36,12 +39,82 @@ class CloudDataTest(unittest.TestCase):
         nodes.reset_cluster_cache()
         self._inv_dir.cleanup()
 
+    def test_disk_inventory_schema_rejects_legacy_partial_snapshot(self):
+        scope = (nodes.cfg.workspace_id, nodes.cfg.allocation_id)
+        self._inv_path.write_text(
+            json.dumps(
+                {
+                    "workspace_id": scope[0],
+                    "allocation_id": scope[1],
+                    "saved_at": time.time(),
+                    "inventory": {
+                        "updated_at": time.time(),
+                        "workloads": [{"node": "node-1", "gpu": 8}],
+                    },
+                }
+            )
+        )
+        nodes.reset_cluster_cache()
+        nodes._load_disk_inventory(scope)
+        self.assertNotIn(scope, nodes._last_good_inventory)
+
+        nodes._save_disk_inventory(
+            scope,
+            {
+                "updated_at": time.time(),
+                "workloads": [{"node": "node-1", "gpu": 8}],
+            },
+        )
+        saved = json.loads(self._inv_path.read_text())
+        self.assertEqual(
+            saved["inventory"]["schema_version"],
+            nodes._INVENTORY_SCHEMA_VERSION,
+        )
+
     def test_jobs_response(self):
         jobs = [{"job_name": "job-1"}]
         self.assertEqual(jobs_from_list_response({"jobs": jobs}), (jobs, None))
         self.assertEqual(
             jobs_from_list_response({"error_message": "failed"}),
             ([], "failed"),
+        )
+
+    def test_api_status_selection_maps_display_only_statuses(self):
+        self.assertEqual(
+            api_statuses_for_selection({"Running", "Starting", "InQueue"}),
+            ["Running", "Pending"],
+        )
+        self.assertEqual(
+            api_statuses_for_selection(set(jobs.JOB_STATUSES) - {"ALL"}),
+            [],
+        )
+
+    @patch("mtop.cloud.jobs.get_token", return_value="token")
+    @patch("mtop.cloud.jobs.requests.get")
+    def test_list_jobs_joins_every_page(self, request_get, _get_token):
+        first = Mock(status_code=200)
+        first.json.return_value = {
+            "status": "ok",
+            "count": 3,
+            "jobs": [{"job_name": "job-1"}, {"job_name": "job-2"}],
+        }
+        second = Mock(status_code=200)
+        second.json.return_value = {
+            "status": "ok",
+            "count": 3,
+            "jobs": [{"job_name": "job-3"}],
+        }
+        request_get.side_effect = [first, second]
+        reset_cached(jobs.list_jobs)
+        response = jobs.list_jobs("key", "workspace", limit=2)
+        self.assertEqual(response["count"], 3)
+        self.assertEqual(
+            [item["job_name"] for item in response["jobs"]],
+            ["job-1", "job-2", "job-3"],
+        )
+        self.assertEqual(
+            [call.kwargs["params"]["offset"] for call in request_get.call_args_list],
+            [0, 2],
         )
 
     def test_priority_enrichment(self):
@@ -146,6 +219,234 @@ class CloudDataTest(unittest.TestCase):
             ),
             5,
         )
+
+    @patch("mtop.cloud.monitoring.fetch_export_metrics_series")
+    def test_monitoring_inventory_includes_foreign_owner_and_jupyter(self, fetch):
+        fetch.return_value = [
+            {
+                "metric": {
+                    "product_instance_type": "job",
+                    "product_instance_name": "job-foreign",
+                    "pod": "job-foreign-worker-0",
+                    "node": "node-1",
+                    "queue_id": "shared-id",
+                    "queue_name": "shared",
+                    "priority_class": "shared-medium",
+                    "created_by": "other@team.ru",
+                    "workspace": "other-workspace",
+                    "workspace_id": "other-id",
+                    "instance_type": "a100plus.4gpu.80vG",
+                },
+                "values": [1],
+            },
+            {
+                "metric": {
+                    "product_instance_type": "jupyter_server",
+                    "product_instance_name": "foreign-lab",
+                    "pod": "foreign-lab-0",
+                    "node": "node-2",
+                    "queue_name": "nnmusic-multi",
+                    "created_by": "researcher@team.ru",
+                    "workspace": "other-workspace",
+                    "instance_type": "a100plus.1gpu.80vG",
+                },
+                "values": [1.0],
+            },
+            {
+                "metric": {
+                    "product_instance_type": "job",
+                    "product_instance_name": "old-job",
+                    "pod": "old-job-0",
+                    "node": "node-3",
+                },
+                "values": [0],
+            },
+            {
+                "metric": {
+                    "product_instance_type": "job",
+                    "product_instance_name": "stale-job",
+                    "pod": "stale-job-0",
+                    "node": "node-4",
+                },
+                "values": [1],
+                "timestamps": [1],
+            },
+        ]
+        workloads = nodes._fetch_monitoring_inventory(
+            "allocation",
+            notebook_by_name={
+                "foreign-lab": {
+                    "uid": "notebook-id",
+                    "name": "foreign-lab",
+                    "queue_id": "default-id",
+                    "queue_name": "default",
+                    "creationTimestamp": 1_700_000_000,
+                }
+            },
+        )
+        self.assertEqual(len(workloads), 2)
+        job = next(item for item in workloads if item["kind"] == "Job")
+        self.assertEqual(job["user"], "other@team.ru")
+        self.assertEqual(job["gpu"], 4)
+        self.assertEqual(job["queue"], "shared")
+        self.assertEqual(job["priority_class"], "shared-medium")
+        notebook = next(item for item in workloads if item["kind"] == "Jupyter")
+        self.assertEqual(notebook["id"], "notebook-id")
+        self.assertEqual(notebook["node"], "node-2")
+        self.assertEqual(notebook["user"], "researcher@team.ru")
+        self.assertEqual(notebook["queue"], "default")
+        self.assertTrue(notebook["created_at"].startswith("2023-11-14T"))
+
+    def test_monitoring_priority_enriches_workspace_jobs_only(self):
+        scope = (nodes.cfg.workspace_id, nodes.cfg.allocation_id)
+        with nodes._cluster_lock:
+            nodes._inventory_cache[scope] = {
+                "updated_at": time.time(),
+                "workloads": [
+                    {
+                        "kind": "Job",
+                        "task": "own-job",
+                        "priority_class": "high",
+                        "workspace_id": nodes.cfg.workspace_id,
+                        "node": "node-1",
+                    },
+                    {
+                        "kind": "Job",
+                        "task": "foreign-job",
+                        "priority_class": "low",
+                        "workspace_id": "another-workspace",
+                        "node": "node-2",
+                    },
+                ],
+            }
+        rows = [
+            {"job_name": "own-job", "priority_class": None},
+            {"job_name": "foreign-job", "priority_class": None},
+        ]
+        nodes.apply_monitoring_job_priorities(rows)
+        self.assertEqual(rows[0]["priority_class"], "high")
+        self.assertIsNone(rows[1]["priority_class"])
+
+    @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
+    @patch("mtop.cloud.nodes.get_queue_pods")
+    @patch("mtop.cloud.nodes.list_queues")
+    @patch("mtop.cloud.nodes._fetch_monitoring_inventory")
+    @patch("mtop.cloud.nodes.get_allocation_nodes")
+    def test_snapshot_prefers_allocation_monitoring_over_queue_pods(
+        self,
+        get_allocation_nodes,
+        fetch_monitoring,
+        list_queues,
+        get_queue_pods,
+        _list_workspace_notebooks,
+    ):
+        get_allocation_nodes.return_value = {
+            "nodes": [
+                {
+                    "name": "node-1",
+                    "queue": {"id": "owner-id", "name": "owner"},
+                    "resource_usage": {
+                        "total": {"gpu": 8},
+                        "allocated": {"gpu": 4},
+                    },
+                }
+            ]
+        }
+        fetch_monitoring.return_value = [
+            {
+                "id": "foreign-pod",
+                "kind": "Job",
+                "task": "foreign-job",
+                "node": "node-1",
+                "queue": "owner",
+                "gpu": 4,
+                "user": "foreign@team.ru",
+                "status": "Running",
+                "description": "",
+                "instance_type": "4gpu",
+                "namespace": "foreign",
+                "created_at": "",
+            }
+        ]
+        nodes.remember_allocation_name("allocation")
+        snapshot = nodes.get_cluster_snapshot(force=True)
+        self.assertEqual(
+            snapshot["nodes"][0]["workloads"][0]["user"],
+            "foreign@team.ru",
+        )
+        self.assertFalse(snapshot["incomplete"])
+        list_queues.assert_not_called()
+        get_queue_pods.assert_not_called()
+
+    @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
+    @patch("mtop.cloud.nodes.get_queue_pods")
+    @patch("mtop.cloud.nodes.list_queues")
+    @patch("mtop.cloud.nodes._fetch_monitoring_inventory", return_value=[])
+    @patch("mtop.cloud.nodes.get_allocation_nodes")
+    def test_monitoring_gap_is_recovered_from_cached_overlay_pods(
+        self,
+        get_allocation_nodes,
+        _fetch_monitoring,
+        list_queues,
+        get_queue_pods,
+        _list_workspace_notebooks,
+    ):
+        get_allocation_nodes.return_value = {
+            "nodes": [
+                {
+                    "name": "node-1",
+                    "queue": {"id": "owner-id", "name": "owner"},
+                    "resource_usage": {
+                        "total": {"gpu": 8},
+                        "allocated": {"gpu": 8},
+                    },
+                }
+            ]
+        }
+        list_queues.return_value = [
+            {"id": "owner-id", "name": "owner"},
+            {"id": "default-id", "name": "default"},
+            {"id": "shared-id", "name": "shared"},
+        ]
+
+        def pods(queue_id):
+            if queue_id != "default-id":
+                return []
+            return [
+                {
+                    "id": f"nb-{index}",
+                    "name": f"lab-{index}-0",
+                    "node_name": "node-1",
+                    "queue_name": "default",
+                    "user_email": "owner@team.ru",
+                    "limits": {"gpu": 4},
+                    "status": "Running",
+                }
+                for index in range(2)
+            ]
+
+        get_queue_pods.side_effect = pods
+        nodes.remember_allocation_name("allocation")
+        with patch.object(nodes.cfg, "queue_name", "owner"):
+            first = nodes.get_cluster_snapshot(
+                force=True,
+                queue_names={"owner", "default", "shared"},
+            )
+            second = nodes.get_cluster_snapshot(
+                force=True,
+                queue_names={"owner", "default", "shared"},
+            )
+
+        row = first["nodes"][0]
+        self.assertEqual(row["physical_used"], 8)
+        self.assertEqual(row["external_gpu"], 0)
+        self.assertEqual(len(row["workloads"]), 2)
+        self.assertEqual({item["queue"] for item in row["workloads"]}, {"default"})
+        self.assertEqual({item["user"] for item in row["workloads"]}, {"owner@team.ru"})
+        self.assertEqual(first["inventory_source"], "monitoring+pods")
+        self.assertEqual(first["jupyter"][0]["node_queue"], "owner")
+        self.assertEqual(second["nodes"][0]["external_gpu"], 0)
+        self.assertEqual(get_queue_pods.call_count, 3)
 
     def test_occupancy_includes_overlay_workloads(self):
         rows = [
@@ -292,17 +593,16 @@ class CloudDataTest(unittest.TestCase):
         self.assertEqual(row["physical_used"], 6)
         self.assertEqual(row["reclaimable"], 2)
         self.assertEqual(row["effective_free"], 4)
-        self.assertEqual(len(snapshot["jupyter"]), 2)
-        self.assertEqual(
-            snapshot["jupyter"][0]["description"],
-            "#rnd #ID9995",
-        )
-        self.assertEqual(snapshot["jupyter"][0]["node"], "node-1")
-        self.assertEqual(snapshot["jupyter"][1]["status"], "paused")
-        self.assertIsNone(snapshot["jupyter"][1]["node"])
-        self.assertFalse(
+        self.assertEqual(len(snapshot["jupyter"]), 3)
+        lab = next(item for item in snapshot["jupyter"] if item["task"] == "lab")
+        self.assertEqual(lab["description"], "#rnd #ID9995")
+        self.assertEqual(lab["node"], "node-1")
+        self.assertTrue(
             any(item.get("task") == "orphan-lab" for item in snapshot["jupyter"])
         )
+        paused = [item for item in snapshot["jupyter"] if item["status"] == "paused"]
+        self.assertEqual(len(paused), 1)
+        self.assertIsNone(paused[0]["node"])
 
     @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
     @patch("mtop.cloud.nodes.get_queue_notebooks")
@@ -451,7 +751,7 @@ class CloudDataTest(unittest.TestCase):
         snapshot = nodes.get_cluster_snapshot(force=True)
         row = snapshot["nodes"][0]
         self.assertEqual(row["physical_used"], 8)
-        self.assertEqual(row["external_gpu"], 0)
+        self.assertEqual(row["external_gpu"], 8)
 
     @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
     @patch("mtop.cloud.nodes.get_queue_notebooks", return_value=[])
@@ -495,7 +795,7 @@ class CloudDataTest(unittest.TestCase):
         second = nodes.get_cluster_snapshot(force=True)
         self.assertEqual(second["nodes"][0]["physical_used"], 4)
         self.assertEqual(second["nodes"][0]["workloads"][0]["task"], "job-1")
-        self.assertIn("429", second["error"] or "")
+        self.assertIn("429", second.get("error") or "")
 
     @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
     @patch("mtop.cloud.nodes.get_queue_notebooks", return_value=[])
@@ -548,6 +848,10 @@ class CloudDataTest(unittest.TestCase):
         row = snapshot["nodes"][0]
         self.assertEqual(row["workloads"][0]["user"], "other@team.ru")
         self.assertEqual(get_queue_pods.call_count, 2)
+        self.assertEqual(
+            [call.args[0] for call in get_queue_pods.call_args_list],
+            ["owner-id", "default-id"],
+        )
 
     def test_occupancy_shared_is_not_counted_twice(self):
         rows = [
@@ -573,7 +877,7 @@ class CloudDataTest(unittest.TestCase):
             occ["used"],
         )
 
-    def test_occupancy_empty_pods_is_unknown_not_other(self):
+    def test_occupancy_unclassified_remainder_is_jupyter(self):
         rows = [
             {
                 "queue": "owner",
@@ -599,10 +903,12 @@ class CloudDataTest(unittest.TestCase):
             ],
         )
         self.assertEqual(occ["jobs_used"], 128)
-        self.assertEqual(occ["reclaimable"], 120)
+        # Shared jobs can be placed on any owner queue in the allocation.  A
+        # workspace-wide shared total cannot be assigned to these 36 nodes.
+        self.assertEqual(occ["reclaimable"], 0)
         self.assertEqual(occ["used"], 288)
         self.assertEqual(occ["unknown"], 0)
-        self.assertEqual(occ["jupyter_used"], 40)
+        self.assertEqual(occ["jupyter_used"], 160)
 
     def test_refine_folds_leftover_when_jobs_already_match(self):
         occ = {
@@ -626,6 +932,19 @@ class CloudDataTest(unittest.TestCase):
         self.assertEqual(occ["reclaimable"], 120)
         self.assertEqual(occ["unknown"], 0)
         self.assertEqual(occ["jupyter_used"], 40)
+
+    def test_queue_hints_survive_restart_without_queue_list(self):
+        hint = {
+            "allocation_id": nodes.cfg.allocation_id,
+            "queue_id": "shared-id",
+            "queue_name": "shared",
+        }
+        nodes.remember_queue_hints([hint])
+        nodes.reset_cluster_cache()
+        with patch("mtop.cloud.nodes._get") as get:
+            queues = nodes.list_queues(nodes.cfg.allocation_id)
+        self.assertEqual(queues, [{"id": "shared-id", "name": "shared"}])
+        get.assert_not_called()
 
     def test_apply_job_node_map_fills_empty_who(self):
         rows = [
@@ -669,12 +988,19 @@ class CloudDataTest(unittest.TestCase):
                 "job_desc": "RNDWAVE | amtarazanov | train",
             }
         ]
-        with patch.object(nodes.cfg, "queue_name", "owner"):
-            filled = nodes.attach_jobs_to_snapshot({"nodes": [dict(empty)]}, jobs)
-            self.assertEqual(filled["nodes"][0]["workloads"][0]["user"], "amtarazanov")
-            get_job_nodes.assert_called_once_with("lm-mpi-job-1")
-            get_job_nodes.reset_mock()
-            filled = nodes.attach_jobs_to_snapshot({"nodes": [dict(empty)]}, jobs)
+        with patch.object(nodes, "_save_disk_inventory") as save_inventory:
+            with patch.object(nodes.cfg, "queue_name", "owner"):
+                filled = nodes.attach_jobs_to_snapshot({"nodes": [dict(empty)]}, jobs)
+                self.assertEqual(
+                    filled["nodes"][0]["workloads"][0]["user"],
+                    "amtarazanov",
+                )
+                get_job_nodes.assert_called_once_with("lm-mpi-job-1")
+                get_job_nodes.reset_mock()
+                filled = nodes.attach_jobs_to_snapshot(
+                    {"nodes": [dict(empty)]}, jobs
+                )
+            save_inventory.assert_not_called()
         self.assertEqual(filled["nodes"][0]["workloads"][0]["user"], "amtarazanov")
         get_job_nodes.assert_not_called()
 

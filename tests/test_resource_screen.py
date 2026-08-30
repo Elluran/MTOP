@@ -1,8 +1,12 @@
 import unittest
 
+from mtop.config import config as cfg
 from mtop.ui.resource_screen import (
+    _created,
     _filter_jupyter,
     _filter_nodes,
+    _node_visible,
+    _occupants,
     jupyter_visible,
     prepare_node_row,
 )
@@ -123,6 +127,24 @@ class ResourceFilterTest(unittest.TestCase):
 
 
 class NodeWorkloadPrepTest(unittest.TestCase):
+    def test_unattributed_allocated_gpu_does_not_create_fake_owner(self):
+        self.assertEqual(
+            _occupants(
+                {
+                    "external_gpu": 4,
+                    "workloads": [{"user": "known@team.ru"}],
+                }
+            ),
+            "known@team.ru",
+        )
+        self.assertEqual(
+            _occupants({"external_gpu": 8, "workloads": []}),
+            "",
+        )
+
+    def test_created_is_moscow_timestamp(self):
+        self.assertEqual(_created("2026-08-30T09:15:00Z"), "08-30 12:15")
+
     def test_foreign_job_stays_visible(self):
         row = {
             "node": "node-1",
@@ -207,8 +229,30 @@ class NodeWorkloadPrepTest(unittest.TestCase):
         self.assertTrue(jupyter_visible(overlay, allowed, owner_nodes))
         elsewhere = dict(overlay, node="other-node")
         self.assertFalse(jupyter_visible(elsewhere, allowed, owner_nodes))
+        own_default = dict(
+            elsewhere,
+            workspace_id=cfg.workspace_id,
+        )
+        self.assertTrue(jupyter_visible(own_default, allowed, owner_nodes))
         own_queue = dict(overlay, queue="owner", node=None)
         self.assertTrue(jupyter_visible(own_queue, allowed, owner_nodes))
+
+    def test_own_default_node_is_visible_without_queue_rewrite(self):
+        row = {
+            "node": "node-default",
+            "queue": "default",
+            "workloads": [
+                {
+                    "kind": "Jupyter",
+                    "queue": "default",
+                    "workspace_id": cfg.workspace_id,
+                }
+            ],
+        }
+        self.assertTrue(_node_visible(row, {"owner"}))
+        self.assertEqual(row["queue"], "default")
+        row["workloads"][0]["workspace_id"] = "another-workspace"
+        self.assertFalse(_node_visible(row, {"owner"}))
 
 
 if __name__ == "__main__":

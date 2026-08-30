@@ -12,6 +12,7 @@ from mtop.cloud import allocations
 from mtop.cloud import nodes
 from mtop.cloud.jobs import (
     JOB_STATUSES,
+    api_statuses_for_selection,
     enrich_job_priorities,
     get_job_nodes,
     jobs_from_list_response,
@@ -39,6 +40,15 @@ logging.basicConfig(filename="debug.log", level=logging.INFO)
 # Selectable workspaces (API ``region``) offered on first launch when none is
 # configured yet; the choice is persisted to config.toml as ``region``.
 WORKSPACES = ["DGX2-MT", "A100-MT", "SR003", "SR004", "SR005", "SR006", "SR008"]
+
+
+def jobs_near_selection(jobs, selected, limit=80):
+    """Bound monitoring work to rows that can become visible soon."""
+    if len(jobs) <= limit:
+        return jobs
+    half = limit // 2
+    start = min(max(0, selected - half), len(jobs) - limit)
+    return jobs[start : start + limit]
 
 
 def setup_colors():
@@ -214,7 +224,9 @@ class JobMonitor:
         )
         for alloc in allocs:
             if alloc.get("id") == cfg.allocation_id:
-                return alloc.get("name")
+                name = alloc.get("name")
+                nodes.remember_allocation_name(name, cfg.allocation_id)
+                return name
         return None
 
     def open_filter_menu(self):
@@ -376,8 +388,10 @@ class JobMonitor:
 
     def open_resource_view(self, mode):
         allowed_queues = set(self.visible_queues())
-        if not self.known_queues and getattr(cfg, "queue_name", None):
+        if getattr(cfg, "queue_name", None):
             allowed_queues.add(cfg.queue_name)
+        if not allowed_queues:
+            allowed_queues = None
         job_labels = {
             job.get("job_name"): job.get("job_desc") or job.get("job_name")
             for job in self.all_jobs_data
@@ -484,7 +498,7 @@ class JobMonitor:
                 self.stdscr.addstr(
                     2,
                     1,
-                    " 1 Jobs  2 Nodes  3 Jupyter "[: max(0, width - 2)],
+                    " 1 Jobs  2 Nodes  3 Jupyters "[: max(0, width - 2)],
                     curses.color_pair(1) | curses.A_BOLD,
                 )
             if self.jobs_error and height > 6:
@@ -532,7 +546,7 @@ class JobMonitor:
         esc_hint = "Esc: clear search" if self.search_query else "Ctrl+C: quit"
         footer_text = (
             f"[{status}]{filter_text} · Tab filters · / search · "
-            f"1 Jobs · 2/Q Nodes · 3 Jupyter · S setup · "
+            f"1 Jobs · 2/Q Nodes · 3 Jupyters · S setup · "
             f"</> GPU sort · ↑↓ select · N nodes · Enter · {esc_hint}"
         )
         try:
@@ -624,12 +638,10 @@ class JobMonitor:
             queue_usage = self._usage_text(occ["used"], occ["total"])
             breakdown = [
                 f"jobs {occ.get('jobs_used', 0)}",
-                f"jupyter {occ.get('jupyter_used', 0)}",
+                f"jupyter {occ.get('jupyter_used', 0) + occ.get('unknown', 0)}",
             ]
             if occ.get("reclaimable"):
                 breakdown.append(f"shared {occ['reclaimable']}")
-            if occ.get("unknown"):
-                breakdown.append(f"unknown {occ['unknown']}")
             if occ.get("external"):
                 breakdown.append(f"other {occ['external']}")
             queue_usage += f" ({', '.join(breakdown)})"
@@ -759,7 +771,7 @@ class JobMonitor:
                     workspace_id=cfg.workspace_id,
                     region=cfg.region,
                     allocation_name=self.allocation_name,
-                    status=[],
+                    status=api_statuses_for_selection(self.selected_statuses),
                 )
             except Exception as exc:
                 response = None
@@ -772,12 +784,9 @@ class JobMonitor:
                     self.jobs_error = None
                     self.all_jobs_data = jobs
 
-            try:
-                gpu_util_by_job = get_job_gpu_utilization(self.all_jobs_data) or {}
-                self.enrich_jobs_with_gpu_util(self.all_jobs_data, gpu_util_by_job)
-            except Exception as exc:
-                logging.warning("monitoring refresh failed: %s", exc)
+            nodes.remember_queue_hints(self.all_jobs_data)
             enrich_job_priorities(self.all_jobs_data)
+            nodes.apply_monitoring_job_priorities(self.all_jobs_data)
             apply_display_status(self.all_jobs_data)
             self.update_known_queues(self.all_jobs_data)
             visible_jobs = self.filter_by_status(
@@ -788,6 +797,15 @@ class JobMonitor:
             self.jobs_data = self.sort_jobs(
                 self.apply_filter(visible_jobs, self.search_query)
             )
+            try:
+                monitored_jobs = jobs_near_selection(
+                    self.jobs_data,
+                    self.selected_job,
+                )
+                gpu_util_by_job = get_job_gpu_utilization(monitored_jobs) or {}
+                self.enrich_jobs_with_gpu_util(monitored_jobs, gpu_util_by_job)
+            except Exception as exc:
+                logging.warning("monitoring refresh failed: %s", exc)
 
             # Adjust selected_job if out of bounds
             if self.selected_job >= len(self.jobs_data):
@@ -798,6 +816,7 @@ class JobMonitor:
                     self.allocation_name = self.current_allocation_name(block=True)
                 except Exception as exc:
                     self.jobs_error = str(exc)
+            nodes.remember_allocation_name(self.allocation_name, cfg.allocation_id)
 
             try:
                 alloc_status = allocations.get_allocation_status()

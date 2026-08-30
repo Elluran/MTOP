@@ -7,13 +7,13 @@ MTOP is a terminal-based (TUI) tool for monitoring and managing ML training jobs
 ## Features
 
 - **Workspace, allocation & queue selection on startup** — If no workspace is set in `config.toml` (`region` empty/missing), MTOP shows a blocking single-select menu on launch to choose one of `DGX2-MT`, `A100-MT`, `SR003`, `SR004`, `SR005`, `SR006`, or `SR008`; the choice is persisted as `region`. If `allocation_id` is also missing, a second single-select menu follows (after workspace selection) listing allocations the workspace can access (from `workspace_access` on `/v2/allocations`); the choice is persisted as `allocation_id`, and `region` is updated to the allocation's `region_key` when present. If `queue_name` is missing, a third single-select menu follows listing the allocation's queues that own at least one node (from `/v2/allocations/{id}/nodes`; queues with no nodes such as the pre-emptible `shared` overlay are excluded); the choice is persisted as `queue_name`. Each prompt appears only until its value is configured; Esc/Ctrl+C at any prompt exits. Press **`S`** at any time to re-run all three setup menus; choices are saved only after the queue step completes (aborting leaves `config.toml` unchanged).
-- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing full job name (wrapped on hyphens, not truncated), status, queue priority, queue, description, compact creation time (`mm-dd HH:MM` UTC+3), GPU count, average GPU utilization over each job's last hour alive (**Utlz**), and instance type (wrapped). Columns are separated by `│`, with extra space after **Job Name**. Remaining table width goes to **Description**. Priorities are joined from `/v2/queues/{queue_id}/jobs`, because `ListJobsItem` does not expose them.
+- **Live job list** — Periodically refreshes jobs from the Cloud.ru public API (`/v2/jobs`), showing full job name (wrapped on hyphens, not truncated), status, queue priority, queue, description, compact creation time (`mm-dd HH:MM` UTC+3), GPU count, average GPU utilization over each job's last hour alive (**Utlz**), and instance type (wrapped). Fetches are scoped to the selected API statuses (`Starting`/`InQueue` map to `Pending`), use a 6000-row page, and join every page, so the API `count` is not silently truncated at 500. Monitoring work is limited to 80 rows around the selection and queue priority refreshes every five minutes. Columns are separated by `│`, with extra space after **Job Name**. Remaining table width goes to **Description**. Running priorities are reused from the allocation Monitoring snapshot; the rate-limited `/v2/queues/{queue_id}/jobs` cache remains the fallback for queue-only states.
 - **Status, queue & allocation filtering** — Press Tab to open a modal with three sections: **Statuses** (Running, Pending, InQueue, Starting, Completed, Failed, Stopped, Terminated) and **Queues** (discovered live from each job's `queue_name`), both multi-select checkboxes, plus **Allocation**, a single-select list. Enter toggles the highlighted item; Esc closes the menu with the current selection. **InQueue** is a filter for Pending jobs returned by `/awaiting-launch-resources`; the displayed API status remains Pending. **Starting** is inferred from a running pod.
 - **Allocation selection** — Choosing an allocation in the filter menu scopes the whole app to it: the job list is fetched for that allocation (`allocation_name` + the allocation's `region_key`), the GPU usage bar and monitoring `project_id` refresh for it, and the choice is persisted to `config.toml` (`allocation_id` and `region`) so it's restored on the next launch. The list is limited to allocations the workspace has access to.
 - **Search** — Filter jobs by name, description, status, or instance type (`/` key).
-- **GPU usage bar** — Allocation GPU bar plus queue occupancy. Breakdown is disjoint: **jobs**, **jupyter** (own + `default` Jupyter on owner nodes), pre-emptible **shared**. Leftover after those three is counted as **jupyter** (default notebooks), not `unknown`/`other`. Who prefers `/queues/.../pods` (other teams). If pods 429, Who is filled from `/jobs/{name}/nodes` (workspace jobs + shared, different quota, cached in `.mtop-inventory.json`). Jupyter **Node** still needs pods. Daily pods quota cools down for an hour.
-- **Nodes view (`2` / `Q`)** — Node, owner queue, used GPUs, and **Who** (no Free/Eff/N). Queue filter includes overlay queues of pods on the node (`default`, `shared`). Who is the job owner from the description / `job_author`. If pods are empty, Used follows allocated and Who is filled from `/jobs/{name}/nodes`. Tab/F filters occupancy, type and queue. Enter opens details to stop a job or pause/resume Jupyter.
-- **Jupyter view (`3`)** — Running notebooks come from `/queues/.../pods` (the only API that has `node_name`). Paused notebooks come from workspace `/notebooks` and have no node. Workspace running rows without a pod are hidden so the Node column is not a dash.
+- **GPU usage bar** — Allocation GPU bar plus queue occupancy. Breakdown is disjoint: **jobs**, **jupyter/interactive remainder** on the selected owner queue, and pre-emptible **shared pods actually placed on those nodes**. Allocation-wide live identities and job priorities come primarily from `mls_kube_pod_status_phase`, refreshed once per minute in a single-flight background snapshot. When allocation `allocated.gpu` exceeds the Monitoring workload sum on a relevant node, owner/default/shared `/queues/{id}/pods` fill only that gap and are cached for five minutes. Nodes, queue ids and the last good inventory are disk-cached. A daily pods 429 uses stale identities and a six-hour cooldown. The UI explicitly marks cached/rate-limited data and does not invent `?` owners.
+- **Nodes view (`2` / `Q`)** — Node, physical allocation queue, used GPUs, and **Who** (no Free/Eff/N). Queue filter also sees workload queues on the node (`default`, `shared`). A relevant physical `default` node hosting the current workspace notebook is visible but remains labelled `default`; it is never reclassified as the configured Custom queue. Who comes from Monitoring `created_by`, gap-recovery queue pods, and current-workspace job metadata. If all identity sources are unavailable, Used still follows `/allocations/.../nodes` and the detail view says `Unattributed allocation` rather than inventing an owner. Tab/F filters occupancy, type and queue exactly. Enter opens details to stop a job or pause/resume Jupyter.
+- **Jupyters view (`3`)** — Combines allocation-wide running Jupyter from Monitoring/queue-gap recovery with current-workspace `/notebooks` metadata. `Queue` is the workload/submission queue; `Node Queue` is the physical queue reported for the node, so a truthful row can be `default → nnmusic-multi` or `default → default`. Paused/CPU/not-yet-placed notebooks can still have Node `—`.
 - **Per-job actions** (Enter on a job):
   - View status, priority, queue and assigned nodes
   - View logs via the API
@@ -43,7 +43,7 @@ mtop/
     │   ├── jobs.py         # list_jobs, delete_job, restart_job
     │   ├── allocations.py  # Allocation list and GPU resource status
     │   ├── nodes.py        # Allocation nodes/queues: free-nodes report + queue occupancy
-    │   ├── monitoring.py   # Per-job GPU utilization from the Monitoring API
+    │   ├── monitoring.py   # Per-job GPU utilization + pod-state source for allocation inventory
     │   └── logs.py         # Fetch job logs from the API
     ├── tg/                 # Telegram bot (aiogram) over cloud/ — phone-friendly UI
     │   ├── bot.py          # Handlers + polling entry (mtop-tg)
@@ -54,7 +54,7 @@ mtop/
         ├── status_filter_menu.py  # Modal for statuses/queues (checkbox) & allocation (radio)
         ├── workspace_menu.py  # First-launch workspace (region) picker
         ├── logs_screen.py  # Scrollable log viewer
-        ├── resource_screen.py  # Nodes/Jupyter views and details
+        ├── resource_screen.py  # Nodes/Jupyters views and details
         ├── free_nodes_screen.py  # Legacy free-nodes renderer
         └── notifications.py
 ```
@@ -76,14 +76,14 @@ mtop/
 | `/` | Search / filter |
 | `1` | Jobs view |
 | `2` / `Q` | Nodes view |
-| `3` | Jupyter view |
+| `3` | Jupyters view |
 | `S` | Re-run setup (workspace, allocation & queue); Esc aborts without saving |
 | Esc | Back / close |
 | Ctrl+C | Quit |
 
 ## APIs & Documentation
 
-MTOP talks to two Cloud.ru services: the **Distributed Train public API** (jobs, allocations, logs) and the **Monitoring service API** (per-job GPU metrics for the **Utlz** column).
+MTOP talks to two Cloud.ru services: the **Distributed Train public API** (jobs, allocations, logs) and the **Monitoring service API** (per-job GPU metrics for **Utlz** plus allocation-wide pod state for Nodes/Jupyter identities).
 
 ### Distributed Train public API
 
@@ -99,9 +99,9 @@ Base URL: [https://api.ai.cloud.ru](https://api.ai.cloud.ru)
 | `POST /public/v2/jobs/restart` | Restart job (`cloud/jobs.py`) |
 | `GET /public/v2/allocations` | Allocation list; provides `project_id` for monitoring (`cloud/allocations.py`) |
 | `GET /public/v2/allocations/{allocation_id}/resources_status` | Allocation GPU occupancy bar (`cloud/allocations.py`) |
-| `GET /public/v2/allocations/{allocation_id}/nodes` | Nodes (owner queue + `resource_usage`) for the queue occupancy bar & free-nodes report (`cloud/nodes.py`). **Workspace-wide daily quota (~10000/day)** — fetched sparingly |
-| `GET /public/v2/queues/?allocation_id=...` | Resolve queue ids by name (`cloud/nodes.py`) |
-| `GET /public/v2/queues/{queue_id}/pods` | Pods of a queue (`node_name`, `limits.gpu`, `user_email`, ...) for occupancy (`cloud/nodes.py`) |
+| `GET /public/v2/allocations/{allocation_id}/nodes` | Nodes (owner queue + `resource_usage`) for the queue occupancy bar & free-nodes report (`cloud/nodes.py`); cached for five minutes and persisted |
+| `GET /public/v2/queues/?allocation_id=...` | Resolve queue ids by name (`cloud/nodes.py`); observed limit 120/min, with ids also recovered from nodes/jobs/notebooks and disk |
+| `GET /public/v2/queues/{queue_id}/pods` | Pods of a queue (`node_name`, `limits.gpu`, `user_email`, ...) for occupancy (`cloud/nodes.py`); observed workspace limit 10000/day |
 | `GET /public/v2/queues/{queue_id}/notebooks` | Jupyter servers of a queue, to tag notebook tasks in the report (`cloud/nodes.py`) |
 | `GET /public/v2/queues/{queue_id}/jobs` | Job priorities for the main table |
 
@@ -111,7 +111,7 @@ Docs:
 
 Auth: Bearer token from `service_auth`, plus `x-api-key` and `x-workspace-id` headers (from `creds.toml`).
 
-### Monitoring service API (GPU utilization)
+### Monitoring service API (GPU utilization and workload identity)
 
 Implementation: `cloud/monitoring.py`
 
@@ -134,6 +134,8 @@ Authorization: Bearer <service_auth token>
 **`project_id` resolution:** read from the allocation record returned by `GET /v2/allocations` (field `project_id` on the allocation matching `allocation_id` in `config.toml`). Can be overridden by setting `project_id` in `config.toml`.
 
 **Metric for the Utlz column:** `mls_DCGM_FI_DEV_GPU_UTIL` (DCGM GPU compute utilization %, gauge). Other useful metrics from the same source: `mls_DCGM_FI_DEV_FB_USED` (VRAM), `mls_DCGM_FI_DEV_POWER_USAGE`.
+
+**Nodes/Jupyter inventory:** `mls_kube_pod_status_phase{product_type="mlspace", allocation="...", phase="Running"}`. Only a latest value of `1` observed within two minutes is accepted. Labels `node`, `queue_name`, `workspace`, `workspace_id`, `created_by`, `instance_type`, and `product_instance_type` provide allocation-wide placement and ownership. Monitoring can omit a live node; MTOP detects this by comparing workload GPU with allocation `allocated.gpu` and fills the affected node from five-minute-cached owner/default/shared queue pods. Workspace notebook metadata adds descriptions, UUIDs, creation times and canonical workload queues.
 
 **Starting status detection:** `mls_kube_pod_status_phase` with `phase="Running"` and latest value `1`. If the jobs API reports `Pending` but monitoring shows a live Running pod for that `product_instance_name`, MTOP displays **Starting** (container is up, API status lagging). Stale pod specs from failed/requeued jobs (k8s `Pending` only) are ignored.
 
@@ -168,7 +170,7 @@ Per-job fallback adds `product_instance_name="<job_name>"`. Key labels:
 - **Running jobs:** average GPU % over the last hour up to now
 - **Stopped / completed / failed jobs:** average over the last hour the job was alive — window `[max(created_dt, end − 1h), end]`, where `end` is `completed_dt` (fallback: `updated_dt` or `created_dt + duration`)
 - Values are averaged across all GPUs for the job within that window
-- Fetches run in a **background thread**; running jobs appear first (~1s), historical jobs fill in progressively
+- Fetches run in a **background thread** for at most 80 rows around the current selection; running jobs appear first (~1s), and historical jobs fill in as they approach the viewport
 - Display: `85%` = measured, `..` = loading (running only), `?` = no monitoring data for that window
 
 **Not used (auth failed with service token):** Grafana-compatible `query_range` at `https://monitoring.api.cloud.ru/grafana/v2/{project_id}/api/v1/query_range` — kept as a code fallback only.

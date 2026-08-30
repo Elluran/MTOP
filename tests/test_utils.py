@@ -1,9 +1,20 @@
 import unittest
 
-from mtop.utils import cached_background_thread, reset_cached
+from mtop.utils import cached_background_thread, cooldown, reset_cached
 
 
 class CacheTest(unittest.TestCase):
+    def test_cooldown_none_fallback_calls_source_once(self):
+        calls = []
+
+        @cooldown(interval=30, skip_waiting_if_none=True)
+        def value():
+            calls.append(1)
+            return "ready"
+
+        self.assertEqual(value(), "ready")
+        self.assertEqual(calls, [1])
+
     def test_cache_is_keyed_by_arguments(self):
         calls = []
 

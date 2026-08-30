@@ -28,6 +28,9 @@
 - Setup (`S`): устойчивый выбор workspace → allocation → queue со сбросом кэшей
 
 ### Jobs (вкладка 1)
+- API-запрос ограничивается выбранными статусами; `Starting`/`InQueue` корректно
+  запрашиваются как `Pending`. Ответ больше не обрезается на первых 500 jobs:
+  MTOP запрашивает до 6000 строк за страницу и собирает все страницы.
 - Приоритет берётся из `/queues/{id}/jobs` (раньше часто был medium)
 - Фильтр InQueue через `/awaiting-launch-resources`
 - Сохранены колонки Description и Queue
@@ -36,21 +39,31 @@
 - Меню Enter показывает status/priority/queue/GPUs/nodes
 
 ### Nodes (2) + Jupyter (3)
-- Вместо одноразового free-nodes report — вкладки Nodes / Jupyter
+- Вместо одноразового free-nodes report — вкладки Nodes / Jupyters
 - Cluster snapshot с раздельным кэшем capacity/inventory
 - Nodes: фильтры all/used/full/partial/free, тип Job/Jupyter, очередь, поиск, details
 - Scope по очередям, выбранным на Jobs (Tab), а не по всей аллокации подряд
-- Jupyter: полный список (`running` по умолчанию / `all`), description/теги из notebooks API
+- Jupyters: полный список (`running` по умолчанию / `all`), description/теги из notebooks API
+- В Jupyters `Queue` — очередь workload, а `Node Queue` — физическая очередь
+  ноды. Например, `default → nnmusic-multi` возможно и не переименовывается.
 - Пустой description показывается как `MISSING` красным (проверка биллинг-тегов)
 - Enter на Jupyter: details + Pause/Resume
 - `</>` сортировка по GPU на обеих вкладках
 - Полоска occupancy: jobs / jupyter / reclaimable shared / effective free
+- `shared` учитывается только на тех нодах, где pod действительно размещён;
+  после вычитания jobs и shared оставшаяся интерактивная загрузка относится к
+  Jupyter. Фиктивные владельцы `?` в интерфейс не добавляются.
 
 ### API / data layer
 - `get_job_nodes`, enrich priorities, awaiting-launch-resources
 - `get_cluster_snapshot`, list workspace notebooks, pause/resume notebook
 - Таймауты запросов, аккуратнее JSON/ошибки, generation в кэшах против stale updates
 - Путь `token.json` относительно корня проекта
+- Allocation-wide `Who`, workspace и ноды jobs/Jupyter сначала берутся из
+  `mls_kube_pod_status_phase`. Если `/allocations/.../nodes` показывает больше
+  allocated GPU, чем покрыла Monitoring-метрика, пробел заполняется из
+  `/queues/{id}/pods` для owner/default/shared. Эти ответы кэшируются на 5 минут,
+  а последние достоверные владельцы сохраняются на диск для переживания 429.
 
 ### Docs / tests
 - Обновлены README и agents/PROJECT.md
@@ -60,7 +73,7 @@
 
 | Клавиша | Действие |
 |---------|----------|
-| `1` / `2`/`Q` / `3` | Jobs / Nodes / Jupyter |
+| `1` / `2`/`Q` / `3` | Jobs / Nodes / Jupyters |
 | `N` | Раскрыть ноды задачи |
 | Tab | Фильтры (realtime для status/queue) |
 | `</>` | Сортировка по GPU asc/desc |

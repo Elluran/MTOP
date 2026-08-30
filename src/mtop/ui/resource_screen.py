@@ -1,7 +1,7 @@
 import curses
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from mtop.cloud import nodes
 from mtop.cloud.jobs import delete_job
@@ -12,19 +12,16 @@ from mtop.ui.notifications import show_notification
 from mtop.ui.status_filter_menu import show_filter_menu
 
 
-def _age(value):
+def _created(value):
     if not value:
         return "—"
     try:
         created = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        seconds = max(0, int((datetime.now(timezone.utc) - created).total_seconds()))
     except (TypeError, ValueError):
         return "—"
-    if seconds < 3600:
-        return f"{seconds // 60}m"
-    if seconds < 86400:
-        return f"{seconds // 3600}h"
-    return f"{seconds // 86400}d"
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return created.astimezone(timezone(timedelta(hours=3))).strftime("%m-%d %H:%M")
 
 
 def _occupants(row):
@@ -35,10 +32,7 @@ def _occupants(row):
         if user not in seen:
             seen.add(user)
             users.append(user)
-    text = ",".join(users)
-    if row.get("external_gpu") and users:
-        text = f"{text},?"
-    return text
+    return ",".join(users)
 
 
 def _is_foreign_workload(item, job_labels):
@@ -84,15 +78,11 @@ def prepare_node_row(row, job_labels=None, job_authors=None):
 
 
 def jupyter_visible(row, allowed_queues, owner_nodes):
-    if allowed_queues is None:
-        return True
-    if row.get("queue") in allowed_queues:
-        return True
-    if row.get("queue") in nodes.overlay_queue_names():
-        node = row.get("node")
-        return not node or node in owner_nodes
-    node = row.get("node")
-    return bool(node and node in owner_nodes)
+    return nodes.jupyter_visible_for_queues(row, allowed_queues, owner_nodes)
+
+
+def _node_visible(row, allowed_queues):
+    return nodes.node_visible_for_queues(row, allowed_queues)
 
 
 def _updated_age(timestamp):
@@ -201,6 +191,7 @@ def _filter_jupyter(rows, query, running_only, queue):
                 "status",
                 "node",
                 "queue",
+                "node_queue",
                 "user",
                 "instance_type",
             )
@@ -215,7 +206,7 @@ def _draw_tabs(stdscr, mode, width):
     labels = [
         ("jobs", "1 Jobs"),
         ("nodes", "2 Nodes"),
-        ("jupyter", "3 Jupyter"),
+        ("jupyter", "3 Jupyters"),
     ]
     x = 0
     for key, label in labels:
@@ -261,7 +252,8 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
     desc_w = 14
     header = (
         f"{'Name':<{name_w}} {'Description':<{desc_w}} {'Status':<10} "
-        f"{'Node':<16} {'GPU':>3} {'Queue':<14} {'Owner':<16} {'Age':>4}"
+        f"{'Node':<16} {'GPU':>3} {'Queue':<14} {'Node Queue':<14} "
+        f"{'Created':<11}"
     )
     stdscr.addstr(start_row, 0, header[: max(0, width - 1)], curses.color_pair(3))
     visible = max(1, height - start_row - 2)
@@ -275,7 +267,8 @@ def _draw_jupyter(stdscr, rows, selected, start_row, width, height):
             f"{truncate_text(row['status'], 10):<10} "
             f"{truncate_text(row['node'] or '—', 16):<16} "
             f"{row['gpu']:>3} {truncate_text(row['queue'], 14):<14} "
-            f"{truncate_text(row['user'], 16):<16} {_age(row['created_at']):>4}"
+            f"{truncate_text(row.get('node_queue') or '—', 14):<14} "
+            f"{_created(row.get('created_at')):<11}"
         )
         try:
             y = start_row + 1 + index - offset
@@ -326,7 +319,8 @@ def _show_jupyter_menu(stdscr, row, on_action=None):
         f"Description: {row.get('description') or 'MISSING'}",
         f"Status: {row.get('status') or '—'}",
         f"Node: {row.get('node') or '—'}",
-        f"Queue: {row.get('queue') or '—'}",
+        f"Queue (workload): {row.get('queue') or '—'}",
+        f"Node queue: {row.get('node_queue') or '—'}",
         f"GPU: {row.get('gpu', '—')}",
         f"Owner: {row.get('user') or '—'}",
         f"Instance: {row.get('instance_type') or '—'}",
@@ -519,8 +513,8 @@ def _show_node_details(stdscr, row, on_action=None):
         ]
         if row.get("external_gpu"):
             header.append(
-                f"Unlisted pods: {row['external_gpu']} GPU "
-                "(allocated but not in queue APIs)"
+                f"Unattributed allocation: {row['external_gpu']} GPU "
+                "(Cloud reports allocated; no live workload identity)"
             )
         lines = []
         if not workloads and not row.get("external_gpu"):
@@ -738,8 +732,8 @@ def show_resource_screen(
                 filter_text += f" search:{query[mode]}"
             if snapshot.get("error"):
                 err = str(snapshot["error"]).replace("\n", " ")
-                if "429" in err:
-                    err = "429 rate limit, retry shortly"
+                if "429" in err or "rate limit" in err.lower():
+                    err = "pods rate-limited; cached identities"
                 filter_text += f" · {err}"
             try:
                 stdscr.addstr(
@@ -791,14 +785,12 @@ def show_resource_screen(
             owner_nodes = {
                 row["node"]
                 for row in snapshot.get("nodes") or []
-                if allowed_queues is None or row.get("queue") in allowed_queues
+                if _node_visible(row, allowed_queues)
             }
             if mode == "nodes":
                 if allowed_queues is not None:
                     all_rows = [
-                        row
-                        for row in all_rows
-                        if row.get("queue") in allowed_queues
+                        row for row in all_rows if _node_visible(row, allowed_queues)
                     ]
                 all_rows = [
                     prepare_node_row(row, job_labels, job_authors) for row in all_rows

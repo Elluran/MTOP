@@ -20,6 +20,15 @@ JOB_STATUSES = [
     "Terminated",
 ]
 
+API_JOB_STATUSES = [
+    "Running",
+    "Pending",
+    "Completed",
+    "Failed",
+    "Stopped",
+    "Terminated",
+]
+
 _priority_cache = {}
 _priority_updating = set()
 _priority_lock = threading.Lock()
@@ -126,7 +135,7 @@ def _refresh_queue_priorities(queue_id, generation):
                 _priority_updating.discard(queue_id)
 
 
-def enrich_job_priorities(jobs, max_age=30):
+def enrich_job_priorities(jobs, max_age=300):
     now = time.time()
     queue_ids = {job.get("queue_id") for job in jobs if job.get("queue_id")}
     with _priority_lock:
@@ -166,6 +175,22 @@ def reset_priority_cache():
         _priority_updating.clear()
 
 
+def api_statuses_for_selection(statuses) -> list[str]:
+    """Translate display-only statuses to the statuses accepted by /jobs.
+
+    ``Starting`` and ``InQueue`` are both refinements of API ``Pending``.  An
+    empty result means no API status filter (the behavior used when every
+    status is selected).
+    """
+    selected = set(statuses or [])
+    display_statuses = {status for status in JOB_STATUSES if status != "ALL"}
+    if not selected or display_statuses.issubset(selected):
+        return []
+    if selected & {"Starting", "InQueue"}:
+        selected.add("Pending")
+    return [status for status in API_JOB_STATUSES if status in selected]
+
+
 @cooldown(interval=45)
 def get_job_nodes(job_name, api_key=None, workspace_id=None):
     response = requests.get(
@@ -187,7 +212,7 @@ def list_jobs(
     allocation_name: str = None,
     status: list = None,
     offset: int = 0,
-    limit: int = 500,
+    limit: int = 6000,
 ):
     """
     List jobs in a specified region.
@@ -201,7 +226,7 @@ def list_jobs(
         allocation_name (str, optional): Allocation name to filter by.
         status (list, optional): List of job statuses to filter.
         offset (int): Number of items to skip. Default is 0.
-        limit (int): Maximum number of items to return. Default is 6000.
+        limit (int): Page size. All pages are joined before returning.
 
     Returns:
         dict: Dictionary containing jobs or error details.
@@ -223,45 +248,73 @@ def list_jobs(
         params["status"] = status
 
     try:
-        response = requests.get(url, headers=headers, params=params, timeout=60)
-        try:
-            data = response.json()
-        except ValueError:
-            return {
-                "error_code": -1,
-                "error_message": "Invalid JSON response from server.",
-                "status_code": response.status_code,
-            }
+        first_page = None
+        all_jobs = []
+        next_offset = max(0, int(offset or 0))
+        page_size = max(1, int(limit or 6000))
+        while True:
+            params["offset"] = next_offset
+            params["limit"] = page_size
+            response = requests.get(
+                url,
+                headers=headers,
+                params=dict(params),
+                timeout=60,
+            )
+            try:
+                data = response.json()
+            except ValueError:
+                return {
+                    "error_code": -1,
+                    "error_message": "Invalid JSON response from server.",
+                    "status_code": response.status_code,
+                }
 
-        if response.status_code == 200:
-            if isinstance(data, dict):
-                return data
-            return {
-                "error_code": -1,
-                "error_message": "Unexpected response format from server.",
-                "status_code": response.status_code,
-            }
-        elif response.status_code in [401, 429, 500]:
-            return {
-                "error_code": data.get("error_code") if isinstance(data, dict) else None,
-                "error_message": (
-                    data.get("error_message")
-                    if isinstance(data, dict)
-                    else "Unexpected response from server."
-                ),
-                "status_code": response.status_code,
-            }
-        elif response.status_code == 422:
-            return {
-                "detail": data.get("detail") if isinstance(data, dict) else None,
-                "status_code": 422,
-            }
-        else:
-            return {
-                "error_code": -1,
-                "error_message": "Unexpected response from server.",
-                "status_code": response.status_code,
-            }
+            if response.status_code != 200:
+                error = data if isinstance(data, dict) else {}
+                message = (
+                    error.get("error_message")
+                    or error.get("detail")
+                    or error.get("error")
+                    or "Unexpected response from server."
+                )
+                return {
+                    "error_code": error.get("error_code", -1),
+                    "error_message": message,
+                    "status_code": response.status_code,
+                }
+            if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+                return {
+                    "error_code": -1,
+                    "error_message": "Unexpected response format from server.",
+                    "status_code": response.status_code,
+                }
+
+            if first_page is None:
+                first_page = dict(data)
+            page = data["jobs"]
+            all_jobs.extend(page)
+            try:
+                total = int(data.get("count", len(all_jobs)) or 0)
+            except (TypeError, ValueError):
+                total = len(all_jobs)
+            next_offset += len(page)
+            if next_offset >= total:
+                break
+            if not page:
+                return {
+                    "error_code": -1,
+                    "error_message": (
+                        f"Incomplete jobs response: received {len(all_jobs)} "
+                        f"of {total} rows."
+                    ),
+                    "status_code": response.status_code,
+                }
+
+        result = first_page or {"status": "ok"}
+        result["jobs"] = all_jobs
+        result["count"] = max(int(result.get("count") or 0), len(all_jobs))
+        return result
     except requests.exceptions.RequestException as e:
         return {"error_code": -1, "error_message": str(e), "status_code": None}
 

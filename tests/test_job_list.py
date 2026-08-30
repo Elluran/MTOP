@@ -1,5 +1,6 @@
 import unittest
 
+from mtop.curses_app import jobs_near_selection
 from mtop.text_utils import wrap_hyphenated
 from mtop.ui.job_list import (
     format_created_short,
@@ -11,13 +12,19 @@ from mtop.ui.job_list import (
 
 
 class JobListTest(unittest.TestCase):
+    def test_monitoring_window_tracks_selection(self):
+        jobs = list(range(200))
+        self.assertEqual(jobs_near_selection(jobs, 0, 20), list(range(20)))
+        self.assertEqual(jobs_near_selection(jobs, 100, 20), list(range(90, 110)))
+        self.assertEqual(jobs_near_selection(jobs, 199, 20), list(range(180, 200)))
+
     def test_priority_symbols(self):
         self.assertEqual(priority_symbol("high"), "H")
         self.assertEqual(priority_symbol("medium"), "M")
         self.assertEqual(priority_symbol("shared-medium"), "M")
         self.assertEqual(priority_symbol("low"), "L")
         self.assertEqual(priority_symbol("shared-low"), "L")
-        self.assertEqual(priority_symbol(None), "?")
+        self.assertEqual(priority_symbol(None), "—")
 
     def test_wrap_job_name_keeps_full_name(self):
         name = "lm-mpi-job-f3249866-aba3-4cf1-9072-1b198839f3ff"

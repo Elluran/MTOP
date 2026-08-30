@@ -56,7 +56,7 @@ def priority_symbol(priority_class: str) -> str:
         return "L"
     if priority in ("medium", "shared-medium"):
         return "M"
-    return "?"
+    return "—"
 
 
 def get_priority_color(symbol, is_selected, default):

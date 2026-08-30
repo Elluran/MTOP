@@ -16,11 +16,10 @@ def cooldown(interval=5, skip_waiting_if_none=False):
             current_time = time.time()
             last_time, cached_value = cache.get(key, (0, None))
 
-            if skip_waiting_if_none and cached_value is None:
-                cached_value = func(*args, **kwargs)
-                cache[key] = (current_time, cached_value)
-
-            if current_time - last_time >= interval:
+            if (
+                (skip_waiting_if_none and cached_value is None)
+                or current_time - last_time >= interval
+            ):
                 cached_value = func(*args, **kwargs)
                 cache[key] = (current_time, cached_value)
 
