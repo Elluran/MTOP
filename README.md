@@ -47,15 +47,20 @@
 - Cluster snapshot с раздельным кэшем capacity/inventory
 - Nodes: фильтры all/used/full/partial/free, тип Job/Jupyter, очередь, поиск, details
 - Scope по очередям, выбранным на Jobs (Tab), а не по всей аллокации подряд
-- Дополнительные собственные очереди задаются в `config.toml` через
-  `additional_queues = ["audio-editing"]` рядом с `queue_name = "nnmusic-multi"`.
-  Они видны в фильтрах даже без Jobs, входят в Nodes/Jupyters и общий GPU-счётчик
-  в TUI и Telegram. Считается объединение физических нод: workload может быть
-  отправлен в одну очередь, а размещён на ноде другой, без двойного учёта.
-  При смене workspace/allocation/основной очереди список дополнительных сбрасывается.
+- Очереди workspace определяются автоматически по Jobs, Jupyter и физическому
+  размещению собственных задач, кроме размещения preemptible shared. Например,
+  `audio-editing` добавляется без ручной настройки, даже если в ней есть только
+  Jupyter. Найденные очереди сохраняются в кэше workspace/allocation и входят
+  в фильтры, Nodes/Jupyters и общий GPU-счётчик TUI/Telegram после перезапуска.
+  Чужие очереди из allocation-wide Monitoring не добавляются в этот scope.
+- `additional_queues = ["audio-editing"]` в `config.toml` остаётся необязательной
+  ручной настройкой. Смена основной очереди её не стирает; смена allocation
+  сбрасывает ручные дополнения и заново определяет очереди для новой allocation.
+  Считается объединение физических нод, без двойного учёта размещённых задач.
 - Jupyters: полный список (`running` по умолчанию / `all`), description/теги из notebooks API
 - В Jupyters `Queue` — очередь workload, а `Node Queue` — физическая очередь
   ноды. Например, `default → nnmusic-multi` возможно и не переименовывается.
+  Фильтр очереди проверяет оба поля; очередь доступна в меню даже без строк.
 - Пустой description показывается как `MISSING` красным (проверка биллинг-тегов)
 - Enter на Jupyter: details + Pause/Resume
 - `</>` сортировка по GPU на обеих вкладках

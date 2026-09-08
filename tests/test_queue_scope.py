@@ -29,7 +29,7 @@ class QueueScopeTest(unittest.TestCase):
         nodes.reset_cluster_cache()
         self.addCleanup(nodes.reset_cluster_cache)
 
-    def test_saved_scope_resets_additional_queues_only_on_scope_change(self):
+    def test_primary_queue_switch_preserves_additions_until_allocation_changes(self):
         config = Config()
         config.config_path = self.config_path
         config.queue_name = "owner"
@@ -39,6 +39,8 @@ class QueueScopeTest(unittest.TestCase):
         config.save(queue_name="owner")
         self.assertEqual(config.additional_queues, ["audio-editing"])
         config.save(queue_name="other")
+        self.assertEqual(config.additional_queues, ["audio-editing"])
+        config.save(allocation_id="another-allocation")
         self.assertEqual(config.additional_queues, [])
         self.assertEqual(toml.load(config.config_path)["additional_queues"], [])
 

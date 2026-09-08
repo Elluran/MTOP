@@ -57,6 +57,7 @@ def fetch_jobs(statuses: list[str] | None = None, query: str = "") -> list[dict]
     if err:
         raise RuntimeError(err)
     nodes.remember_queue_hints(jobs)
+    nodes.remember_owner_queues(jobs, workspace_scoped=True)
     enrich_job_priorities(jobs)
     nodes.apply_monitoring_job_priorities(jobs)
     apply_display_status(jobs)

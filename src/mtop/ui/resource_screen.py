@@ -179,7 +179,7 @@ def _filter_jupyter(rows, query, running_only, queue):
     for row in rows:
         if running_only and row["status"].lower() != "running":
             continue
-        if queue != "ALL" and row["queue"] != queue:
+        if queue != "ALL" and queue not in (row["queue"], row.get("node_queue")):
             continue
         searchable_row = dict(row)
         searchable_row["description"] = row.get("description") or "MISSING"
@@ -782,15 +782,21 @@ def show_resource_screen(
             all_rows = []
         else:
             all_rows = snapshot[mode]
+            # Discovery may finish in the snapshot worker after this screen
+            # opened. Include its owners on this render, without reopening it.
+            visible_queues = (
+                None if allowed_queues is None
+                else allowed_queues | set(nodes.owner_queue_names())
+            )
             owner_nodes = {
                 row["node"]
                 for row in snapshot.get("nodes") or []
-                if _node_visible(row, allowed_queues)
+                if _node_visible(row, visible_queues)
             }
             if mode == "nodes":
-                if allowed_queues is not None:
+                if visible_queues is not None:
                     all_rows = [
-                        row for row in all_rows if _node_visible(row, allowed_queues)
+                        row for row in all_rows if _node_visible(row, visible_queues)
                     ]
                 all_rows = [
                     prepare_node_row(row, job_labels, job_authors) for row in all_rows
@@ -799,16 +805,20 @@ def show_resource_screen(
                 all_rows = [
                     row
                     for row in all_rows
-                    if jupyter_visible(row, allowed_queues, owner_nodes)
+                    if jupyter_visible(row, visible_queues, owner_nodes)
                 ]
             if mode == "nodes":
                 queues = ["ALL"] + sorted(
                     {name for row in all_rows for name in _node_queue_names(row)}
-                    | nodes.overlay_queue_names()
+                    | nodes.occupancy_queue_names()
                 )
             else:
                 queues = ["ALL"] + sorted(
-                    {row["queue"] for row in all_rows if row.get("queue")}
+                    {
+                        row[key] for row in all_rows for key in ("queue", "node_queue")
+                        if row.get(key) and row[key] != "—"
+                    }
+                    | nodes.occupancy_queue_names()
                 )
             queue_index[mode] %= len(queues)
             queue = queues[queue_index[mode]]

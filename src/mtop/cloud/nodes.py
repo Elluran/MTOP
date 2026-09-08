@@ -36,6 +36,7 @@ _disk_lock = threading.RLock()
 _capacity_cache = {}
 _inventory_cache = {}
 _queues_cache = {}
+_owner_queues_cache = {}
 _queue_pods_cache = {}
 _last_good_inventory = {}
 _disk_loaded_scopes = set()
@@ -86,6 +87,13 @@ def _write_disk(payload: dict) -> None:
                 pass
 
 
+def _read_scope_disk(scope) -> dict:
+    data = _read_disk()
+    if (data.get("workspace_id"), data.get("allocation_id")) != scope:
+        return {}
+    return data
+
+
 def _load_disk_inventory(scope) -> None:
     global _inventory_cooldown_until
     with _cluster_lock:
@@ -97,6 +105,16 @@ def _load_disk_inventory(scope) -> None:
         return
     if data.get("workspace_id") != scope[0] or data.get("allocation_id") != scope[1]:
         return
+    owners = data.get("owner_queues") or {}
+    if (
+        owners.get("workspace_id") == scope[0]
+        and owners.get("allocation_id") == scope[1]
+        and time.time() - float(owners.get("updated_at") or 0) <= _DISK_TTL
+    ):
+        with _cluster_lock:
+            _owner_queues_cache[scope] = (
+                float(owners["updated_at"]), set(owners.get("names") or [])
+            )
     cooldown = float(data.get("cooldown_until") or 0)
     if cooldown > _inventory_cooldown_until:
         _inventory_cooldown_until = cooldown
@@ -131,7 +149,7 @@ def _save_disk_inventory(scope, inventory) -> None:
     if not _disk_has_nodes(inventory):
         return
     with _disk_lock:
-        data = _read_disk()
+        data = _read_scope_disk(scope)
         data.update(
             {
                 "workspace_id": scope[0],
@@ -146,6 +164,7 @@ def _save_disk_inventory(scope, inventory) -> None:
                     "updated_at": inventory.get("updated_at"),
                     "pods_updated_at": inventory.get("pods_updated_at"),
                     "source": inventory.get("source"),
+                    "owner_queues": inventory.get("owner_queues"),
                     "workloads": inventory.get("workloads"),
                     "incomplete": inventory.get("incomplete"),
                     "error": None,
@@ -159,7 +178,7 @@ def _save_disk_capacity(scope, capacity) -> None:
     if not capacity or not capacity.get("nodes"):
         return
     with _disk_lock:
-        data = _read_disk()
+        data = _read_scope_disk(scope)
         data.update(
             {
                 "workspace_id": scope[0],
@@ -177,7 +196,7 @@ def _save_disk_queues(scope, queues, updated_at) -> None:
     if not queues:
         return
     with _disk_lock:
-        data = _read_disk()
+        data = _read_scope_disk(scope)
         data.update(
             {
                 "workspace_id": scope[0],
@@ -190,7 +209,7 @@ def _save_disk_queues(scope, queues, updated_at) -> None:
 
 def _save_disk_cooldown(scope) -> None:
     with _disk_lock:
-        data = _read_disk()
+        data = _read_scope_disk(scope)
         if not _disk_has_nodes(data.get("inventory")):
             data.pop("inventory", None)
             data.pop("saved_at", None)
@@ -220,7 +239,7 @@ def _save_job_nodes(scope, nodes_by_job: dict) -> None:
     if not nodes_by_job:
         return
     with _disk_lock:
-        data = _read_disk()
+        data = _read_scope_disk(scope)
         merged = dict(data.get("job_nodes") or {})
         merged.update(
             {name: list(nodes) for name, nodes in nodes_by_job.items() if name and nodes}
@@ -457,15 +476,74 @@ def overlay_queue_names() -> set[str]:
     return names
 
 
+def remember_owner_queues(items, capacity_nodes=(), *, workspace_scoped=False) -> None:
+    """Discover team queues from its workloads, never from foreign/shared placement.
+
+    Allocation Monitoring includes other teams. Only explicit matching workspace
+    identities or records from a workspace-scoped endpoint may expand our scope.
+    """
+    scope = (cfg.workspace_id, cfg.allocation_id)
+    if not all(scope):
+        return
+    _load_disk_inventory(scope)
+    physical = {
+        node.get("name"): (node.get("queue") or {}).get("name")
+        for node in capacity_nodes
+    }
+    overlays = overlay_queue_names()
+    names = set()
+    for item in items or []:
+        workspace = item.get("workspace_id")
+        if workspace != scope[0] and (workspace or not workspace_scoped):
+            continue
+        if item.get("allocation_id") and item["allocation_id"] != scope[1]:
+            continue
+        if item.get("kind") == "Job" or item.get("job_name"):
+            status = (item.get("status") or "").lower()
+            if status and status not in {"running", "starting", "pending"}:
+                continue
+        raw_queue = item.get("queue")
+        queue = item.get("queue_name") or (
+            raw_queue.get("name") if isinstance(raw_queue, dict) else raw_queue
+        )
+        if queue and queue not in overlays and queue != "—":
+            names.add(queue)
+        if queue and queue != getattr(cfg, "shared_queue", "shared"):
+            node_queue = physical.get(item.get("node") or _pod_node(item))
+            if node_queue and node_queue not in overlays:
+                names.add(node_queue)
+    if not names:
+        return
+    now = time.time()
+    with _cluster_lock:
+        updated_at, previous = _owner_queues_cache.get(scope, (0, set()))
+        merged = previous | names
+        if merged == previous and now - updated_at < _INVENTORY_TTL:
+            return
+        _owner_queues_cache[scope] = (now, merged)
+    with _disk_lock:
+        data = _read_scope_disk(scope)
+        data.update(workspace_id=scope[0], allocation_id=scope[1])
+        data["owner_queues"] = {
+            "workspace_id": scope[0], "allocation_id": scope[1],
+            "updated_at": now, "names": sorted(merged),
+        }
+        _write_disk(data)
+
+
 def owner_queue_names() -> list[str]:
-    """Configured physical owner queues, in display order, without duplicates."""
+    """Primary, explicit and workspace-discovered physical owner queues."""
     owner = getattr(cfg, "queue_name", None)
     if not owner:
         return []
+    scope = (cfg.workspace_id, cfg.allocation_id)
+    _load_disk_inventory(scope)
+    with _cluster_lock:
+        discovered = sorted(_owner_queues_cache.get(scope, (0, set()))[1])
     additional = getattr(cfg, "additional_queues", None) or []
     if isinstance(additional, str):
         additional = [additional]
-    return list(dict.fromkeys(name for name in [owner, *additional] if name))
+    return list(dict.fromkeys(name for name in [owner, *additional, *discovered] if name))
 
 
 def owner_queue_label() -> str:
@@ -1043,6 +1121,7 @@ def reset_cluster_cache() -> None:
         _capacity_cache.clear()
         _inventory_cache.clear()
         _queues_cache.clear()
+        _owner_queues_cache.clear()
         _queue_pods_cache.clear()
         _last_good_inventory.clear()
         _disk_loaded_scopes.clear()
@@ -1119,7 +1198,10 @@ def _get_cluster_snapshot(
     ):
         inventory_ttl = 5
     cooling_down = now < _inventory_cooldown_until
-    if force or not inventory or now - inventory["updated_at"] >= inventory_ttl:
+    scope_expanded = inventory and not set(owner_queue_names()).issubset(
+        inventory.get("owner_queues") or []
+    )
+    if force or not inventory or scope_expanded or now - inventory["updated_at"] >= inventory_ttl:
         try:
             errors = []
             try:
@@ -1133,6 +1215,7 @@ def _get_cluster_snapshot(
                 if _notebook_matches_scope(item, allocation_name)
             ]
             remember_queue_hints(notebook_metadata, cfg.allocation_id)
+            remember_owner_queues(notebook_metadata, workspace_scoped=True)
             notebook_by_id = {
                 item.get("uid") or item.get("id"): item
                 for item in notebook_metadata
@@ -1154,6 +1237,10 @@ def _get_cluster_snapshot(
             )
             if monitoring_workloads is not None:
                 remember_queue_hints(monitoring_workloads, cfg.allocation_id)
+                remember_owner_queues(monitoring_workloads, capacity.get("nodes") or [])
+            if queue_names is not None:
+                queue_names = set(queue_names) | occupancy_queue_names()
+            covered_owners = owner_queue_names()
             use_cached_pods = monitoring_workloads is None and cooling_down
             gap_nodes = (
                 _allocated_gap_nodes(
@@ -1227,6 +1314,9 @@ def _get_cluster_snapshot(
                         notebook_by_name,
                         pod_items=pod_items,
                     )
+                    remember_owner_queues(
+                        queue_workloads, capacity.get("nodes") or [], workspace_scoped=True
+                    )
                     if recovering_gaps:
                         queue_workloads = [
                             item
@@ -1276,6 +1366,8 @@ def _get_cluster_snapshot(
                     )
                 )
             workloads = _dedupe_workloads(workloads)
+            if queue_names is not None:
+                queue_names |= occupancy_queue_names()
             workloads.extend(
                 _workspace_notebooks_as_workloads(
                     notebook_metadata, workloads, allocation_name, queue_names
@@ -1317,6 +1409,7 @@ def _get_cluster_snapshot(
                         else time.time()
                     ),
                     "workloads": noded,
+                    "owner_queues": covered_owners,
                     "source": "pods",
                     "incomplete": True,
                     "error": "; ".join(errors) or "pods inventory is incomplete",
@@ -1336,6 +1429,7 @@ def _get_cluster_snapshot(
                     "updated_at": time.time(),
                     "pods_updated_at": time.time(),
                     "workloads": workloads,
+                    "owner_queues": covered_owners,
                     "source": (
                         (
                             "monitoring+pods"
@@ -1370,6 +1464,7 @@ def _get_cluster_snapshot(
                     fallback,
                     incomplete=True,
                     error=_request_error(exc),
+                    owner_queues=owner_queue_names(),
                 )
             else:
                 inventory = {
@@ -1664,12 +1759,10 @@ def _node_total_gpu(node: dict, fallback: int) -> int:
 
 def reset_queue_occupancy_cache() -> None:
     """Drop the cached queue occupancy so it refetches for a new allocation."""
-    reset_cached(get_queue_occupancy)
+    reset_cached(_cached_queue_occupancy)
     reset_cluster_cache()
 
 
-@cached_background_thread(blocking_first=False)
-@cooldown(interval=20, skip_waiting_if_none=True)
 def get_queue_occupancy():
     """GPU occupancy of all configured owner queues in the current allocation.
 
@@ -1680,9 +1773,17 @@ def get_queue_occupancy():
     queue_name = getattr(cfg, "queue_name", None)
     if not queue_name or not cfg.allocation_id:
         return None
+    scope = (cfg.workspace_id, cfg.allocation_id, tuple(owner_queue_names()))
+    return _cached_queue_occupancy(scope)
 
+
+@cached_background_thread(blocking_first=False)
+@cooldown(interval=20, skip_waiting_if_none=True)
+def _cached_queue_occupancy(scope):
+    # The owner set is part of the cache key: discovery must not reuse the
+    # previously cached primary-only total for another twenty seconds.
     snapshot = get_cluster_snapshot(
-        queue_names=occupancy_queue_names(queue_name)
+        queue_names=set(scope[2]) | overlay_queue_names()
     )
     return configured_occupancy(snapshot)
 

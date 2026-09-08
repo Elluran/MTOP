@@ -631,10 +631,11 @@ class JobMonitor:
         if height < 7 or width < 20:
             return
         alloc_label = self.allocation_name or "allocation"
-        queue_name = nodes.owner_queue_label()
-        suffix = "queues" if len(nodes.owner_queue_names()) > 1 else "queue"
+        occ = self.queue_occupancy
+        queue_name = occ["queue"] if occ else nodes.owner_queue_label()
+        owners = occ.get("queue_names", [queue_name]) if occ else nodes.owner_queue_names()
+        suffix = "queues" if len(owners) > 1 else "queue"
         queue_label = f"{queue_name} ({suffix})" if queue_name else None
-        occ = self.queue_occupancy if queue_label else None
 
         # Shared geometry so both rows align (start of bar and of usage text).
         labels = [alloc_label] + ([queue_label] if queue_label else [])
@@ -793,6 +794,7 @@ class JobMonitor:
                     self.all_jobs_data = jobs
 
             nodes.remember_queue_hints(self.all_jobs_data)
+            nodes.remember_owner_queues(self.all_jobs_data, workspace_scoped=True)
             enrich_job_priorities(self.all_jobs_data)
             nodes.apply_monitoring_job_priorities(self.all_jobs_data)
             apply_display_status(self.all_jobs_data)

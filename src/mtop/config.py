@@ -102,20 +102,19 @@ class Config:
     def save(self, **values):
         """Persist one or more keys to config.toml.
 
-        Uses tomlkit to preserve comments and formatting. Scope changes also
-        clear additional owner queues unless supplied with the new scope.
+        Uses tomlkit to preserve comments and formatting. Moving to another
+        allocation clears explicit additions; switching primary queues does not.
         """
-        # Additional owners belong to the selected scope. A new setup/queue
-        # selection starts a fresh group unless explicitly supplied together.
-        if "additional_queues" not in values and any(
-            key in values and values[key] != getattr(self, key, None)
-            for key in ("region", "allocation_id", "queue_name")
-        ):
-            values["additional_queues"] = []
         if not self.config_path.exists():
             self.config_path.write_text("")
         with open(self.config_path, "r") as file:
             doc = tomlkit.load(file)
+
+        if "additional_queues" not in values and any(
+            key in values and values[key] != doc.get(key, getattr(self, key, None))
+            for key in ("region", "allocation_id")
+        ):
+            values["additional_queues"] = []
 
         for key, value in values.items():
             doc[key] = value
