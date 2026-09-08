@@ -1898,14 +1898,21 @@ def occupancy_from_rows(
             if key:
                 jupyter_ids.add(key)
     reclaimable = sum(r["reclaimable"] for r in rows)
+    total = sum(r["total"] for r in rows)
+    # A job's requested size can exceed its current placement (Starting or
+    # nodes outside this owner scope). Bound that fallback by physical capacity
+    # after reserving the notebooks and shared pods already observed here.
+    listed_jobs = min(
+        sum(jobs_gpu_on_queue(jobs, name) for name in owner_queues),
+        max(0, total - jupyter_used - reclaimable),
+    )
     jobs_used = max(
         jobs_from_pods,
-        sum(jobs_gpu_on_queue(jobs, name) for name in owner_queues),
+        listed_jobs,
     )
     classified = jobs_used + jupyter_used + reclaimable
     pod_used = sum(r["physical_used"] for r in rows)
     allocated = sum(int(r.get("allocated") or 0) for r in rows)
-    total = sum(r["total"] for r in rows)
     used = max(pod_used, classified, allocated)
     if total:
         used = min(used, total)
@@ -1944,13 +1951,17 @@ def refine_occupancy(occ: dict | None, jobs) -> dict | None:
         for name in occ.get("queue_names") or [occ.get("queue")]
     )
     occ = dict(occ)
+    total = occ.get("total") or 0
+    listed = min(
+        listed,
+        max(0, total - occ.get("jupyter_used", 0) - occ.get("reclaimable", 0)),
+    )
     if listed > occ.get("jobs_used", 0):
         occ["jobs_used"] = listed
     classified = (
         occ["jobs_used"] + occ.get("jupyter_used", 0) + occ.get("reclaimable", 0)
     )
     used = max(occ.get("used", 0), classified)
-    total = occ.get("total") or 0
     if total:
         used = min(used, total)
     occ["used"] = used

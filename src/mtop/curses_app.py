@@ -83,8 +83,8 @@ class JobMonitor:
         self.search_query = ""
         self.status_options = [s for s in JOB_STATUSES if s != "ALL"]
         self.selected_statuses = self.load_selected_statuses()
-        # Queues are discovered from live job data; we persist the queues the
-        # user has hidden so new queues are shown by default.
+        # Keep configured owner/overlay queues available even without jobs;
+        # persisted hidden queues remain available for re-enabling.
         self.hidden_queues = set(getattr(cfg, "hidden_queues", None) or [])
         self.known_queues = []
         # Resolved lazily from the allocations API (see current_allocation_name);
@@ -166,9 +166,15 @@ class JobMonitor:
         return set(self.status_options).issubset(self.selected_statuses)
 
     def update_known_queues(self, jobs):
-        """Include configured owners even when a queue has no active jobs."""
+        """Keep queue choices independent of the current job/status selection."""
         seen = set(self.known_queues)
-        for queue in nodes.owner_queue_names() + [job.get("queue_name") for job in jobs]:
+        candidates = (
+            nodes.owner_queue_names()
+            + sorted(nodes.overlay_queue_names())
+            + sorted(self.hidden_queues)
+            + [job.get("queue_name") for job in jobs]
+        )
+        for queue in candidates:
             if queue and queue not in seen:
                 seen.add(queue)
                 self.known_queues.append(queue)
@@ -230,6 +236,7 @@ class JobMonitor:
 
     def open_filter_menu(self):
         """Open the status/queue/allocation filter modal and persist changes."""
+        self.update_known_queues(self.all_jobs_data)
         try:
             allocs = allocations.allocations_for_workspace()
         except Exception as exc:
@@ -386,7 +393,9 @@ class JobMonitor:
         )
 
     def open_resource_view(self, mode):
-        allowed_queues = set(self.visible_queues())
+        # Overlay choices filter Jobs; they do not make every default/shared
+        # node or foreign notebook in the allocation part of our owner scope.
+        allowed_queues = set(self.visible_queues()) - nodes.overlay_queue_names()
         allowed_queues.update(nodes.owner_queue_names())
         if not allowed_queues:
             allowed_queues = None

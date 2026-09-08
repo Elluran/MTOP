@@ -19,6 +19,8 @@ class QueueScopeTest(unittest.TestCase):
         for name, value in (
             ("queue_name", "owner"),
             ("additional_queues", ["audio-editing"]),
+            ("shared_queue", "shared"),
+            ("default_queue", "default"),
             ("config_path", self.config_path),
         ):
             patcher = patch.object(cfg, name, value)
@@ -45,7 +47,83 @@ class QueueScopeTest(unittest.TestCase):
         monitor.known_queues = []
         monitor.hidden_queues = set()
         monitor.update_known_queues([{"queue_name": "owner"}])
-        self.assertEqual(monitor.visible_queues(), ["owner", "audio-editing"])
+        self.assertEqual(
+            monitor.visible_queues(), ["owner", "audio-editing", "default", "shared"]
+        )
+
+    def test_queue_choices_survive_empty_jobs_and_status_changes(self):
+        monitor = JobMonitor.__new__(JobMonitor)
+        monitor.known_queues = []
+        monitor.hidden_queues = {"shared", "previous-queue"}
+        monitor.update_known_queues([])
+        self.assertIn("shared", monitor.known_queues)
+        self.assertIn("previous-queue", monitor.known_queues)
+        self.assertNotIn("shared", monitor.visible_queues())
+        monitor.update_known_queues([{"queue_name": "another-queue"}])
+        monitor.update_known_queues([])
+        self.assertIn("another-queue", monitor.known_queues)
+        self.assertEqual(monitor.known_queues.count("shared"), 1)
+        monitor.hidden_queues.remove("shared")
+        self.assertIn("shared", monitor.visible_queues())
+
+    def test_queue_choices_use_configured_overlay_names(self):
+        monitor = JobMonitor.__new__(JobMonitor)
+        monitor.known_queues = []
+        monitor.hidden_queues = set()
+        with (
+            patch.object(cfg, "shared_queue", "preemptible"),
+            patch.object(cfg, "default_queue", "interactive"),
+        ):
+            monitor.update_known_queues([])
+        self.assertEqual(
+            monitor.known_queues, ["owner", "audio-editing", "interactive", "preemptible"]
+        )
+
+    def test_jobs_menu_toggles_and_persists_shared_without_losing_the_choice(self):
+        monitor = JobMonitor.__new__(JobMonitor)
+        monitor.known_queues = []
+        monitor.hidden_queues = set()
+        monitor.status_options = ["Running", "Pending"]
+        monitor.selected_statuses = {"Running"}
+        monitor.all_jobs_data = [
+            {"job_name": "owner-job", "queue_name": "owner", "status": "Running"},
+            {"job_name": "shared-job", "queue_name": "shared", "status": "Running"},
+        ]
+        monitor.search_query = ""
+        monitor.sort_gpu_desc = True
+        monitor.selected_job = 0
+        monitor.stdscr = Mock()
+        monitor.draw_main_screen = Mock()
+
+        def hide_shared(_screen, sections, selected, *, on_change, **_kwargs):
+            self.assertEqual(sections[1][1], ["owner", "audio-editing", "default", "shared"])
+            on_change(selected - {(1, "shared")})
+            self.assertEqual([job["job_name"] for job in monitor.jobs_data], ["owner-job"])
+            on_change(selected)
+            self.assertEqual({job["job_name"] for job in monitor.jobs_data}, {"owner-job", "shared-job"})
+            return selected - {(1, "shared")}
+
+        def show_shared(_screen, sections, selected, **_kwargs):
+            self.assertIn("shared", sections[1][1])
+            self.assertNotIn((1, "shared"), selected)
+            return selected | {(1, "shared")}
+
+        with (
+            patch.object(cfg, "hidden_queues", []),
+            patch.object(cfg, "statuses", ["Running"]),
+            patch("mtop.curses_app.allocations.allocations_for_workspace", return_value=[]),
+            patch("mtop.curses_app.show_filter_menu", side_effect=hide_shared),
+        ):
+            monitor.open_filter_menu()
+            self.assertEqual(toml.load(self.config_path)["hidden_queues"], ["shared"])
+            # Reopen after discovery has reset and no shared jobs are returned.
+            monitor.known_queues = []
+            monitor.all_jobs_data = []
+            monitor.hidden_queues = set(toml.load(self.config_path)["hidden_queues"])
+            with patch("mtop.curses_app.show_filter_menu", side_effect=show_shared):
+                monitor.open_filter_menu()
+            self.assertEqual(toml.load(self.config_path)["hidden_queues"], [])
+            self.assertEqual(cfg.additional_queues, ["audio-editing"])
 
     def test_resource_view_receives_owners_even_before_job_discovery(self):
         monitor = JobMonitor.__new__(JobMonitor)
@@ -58,6 +136,30 @@ class QueueScopeTest(unittest.TestCase):
         with patch("mtop.curses_app.show_resource_screen") as show:
             monitor.open_resource_view("nodes")
         self.assertEqual(show.call_args.args[3], {"owner", "audio-editing"})
+
+    def test_overlay_filter_choices_do_not_expand_resource_scope(self):
+        monitor = JobMonitor.__new__(JobMonitor)
+        monitor.known_queues = []
+        monitor.hidden_queues = set()
+        monitor.all_jobs_data = []
+        monitor.allocation_name = "allocation"
+        monitor.stdscr = Mock()
+        monitor.draw_main_screen = Mock()
+        monitor.update_known_queues([])
+        self.assertIn("shared", monitor.visible_queues())
+        with patch("mtop.curses_app.show_resource_screen") as show:
+            monitor.open_resource_view("jupyter")
+        allowed = show.call_args.args[3]
+        self.assertEqual(allowed, {"owner", "audio-editing"})
+        self.assertFalse(nodes.node_visible_for_queues(
+            {"queue": "default", "workloads": []}, allowed
+        ))
+        self.assertTrue(nodes.jupyter_visible_for_queues(
+            {"queue": "shared", "node": "owner-node"}, allowed, {"owner-node"}
+        ))
+        self.assertFalse(nodes.jupyter_visible_for_queues(
+            {"queue": "shared", "node": "foreign-node"}, allowed, {"owner-node"}
+        ))
 
     def test_telegram_structured_scope_includes_all_owners(self):
         with (
@@ -141,6 +243,27 @@ class QueueScopeTest(unittest.TestCase):
         self.assertEqual((occ["jobs_used"], occ["jupyter_used"], occ["reclaimable"]), (8, 4, 4))
         self.assertEqual(occ["used"], 16)
         self.assertEqual(occ["used"], sum(occ[key] for key in ("jobs_used", "jupyter_used", "reclaimable")))
+
+    def test_job_size_fallback_respects_observed_notebook_and_shared_capacity(self):
+        rows = [{
+            "queue": "owner", "total": 8, "physical_used": 8,
+            "allocated": 8, "reclaimable": 2,
+            "workloads": [
+                {"kind": "Jupyter", "queue": "owner", "gpu": 4},
+                {"kind": "Job", "queue": "shared", "gpu": 2},
+            ],
+        }]
+        for status in ("Starting", "Running"):
+            with self.subTest(status=status):
+                jobs = [{"queue_name": "owner", "status": status, "gpu_count": 16}]
+                estimates = [
+                    nodes.occupancy_from_rows(rows, "owner", jobs=jobs),
+                    nodes.refine_occupancy(nodes.occupancy_from_rows(rows, "owner"), jobs),
+                ]
+                for occ in estimates:
+                    self.assertEqual((occ["used"], occ["total"]), (8, 8))
+                    self.assertEqual((occ["jobs_used"], occ["jupyter_used"], occ["reclaimable"]), (2, 4, 2))
+                    self.assertEqual(occ["unknown"], 0)
 
     @patch("mtop.cloud.nodes.list_workspace_notebooks", return_value=[])
     @patch("mtop.cloud.nodes.get_queue_pods")
