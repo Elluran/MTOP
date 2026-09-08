@@ -667,9 +667,7 @@ def show_resource_screen(
                 data = nodes.get_cluster_snapshot(
                     allocation_name,
                     force=force,
-                    queue_names=nodes.occupancy_queue_names(
-                        getattr(cfg, "queue_name", None)
-                    ),
+                    queue_names=nodes.occupancy_queue_names(),
                 )
                 with refresh_lock:
                     refresh["data"] = data

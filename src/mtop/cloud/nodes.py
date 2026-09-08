@@ -457,9 +457,26 @@ def overlay_queue_names() -> set[str]:
     return names
 
 
+def owner_queue_names() -> list[str]:
+    """Configured physical owner queues, in display order, without duplicates."""
+    owner = getattr(cfg, "queue_name", None)
+    if not owner:
+        return []
+    additional = getattr(cfg, "additional_queues", None) or []
+    if isinstance(additional, str):
+        additional = [additional]
+    return list(dict.fromkeys(name for name in [owner, *additional] if name))
+
+
+def owner_queue_label() -> str:
+    return " + ".join(owner_queue_names())
+
+
 def occupancy_queue_names(owner: str | None = None) -> set[str]:
     names = overlay_queue_names()
-    if owner:
+    if owner is None or owner == getattr(cfg, "queue_name", None):
+        names.update(owner_queue_names())
+    elif owner:
         names.add(owner)
     return names
 
@@ -1654,7 +1671,7 @@ def reset_queue_occupancy_cache() -> None:
 @cached_background_thread(blocking_first=False)
 @cooldown(interval=20, skip_waiting_if_none=True)
 def get_queue_occupancy():
-    """GPU occupancy of ``cfg.queue_name`` in the current allocation.
+    """GPU occupancy of all configured owner queues in the current allocation.
 
     Returns ``None`` until the first background fetch lands so startup is not
     blocked on ``/nodes`` + pods. The bar shows "Fetching" until then.
@@ -1667,10 +1684,21 @@ def get_queue_occupancy():
     snapshot = get_cluster_snapshot(
         queue_names=occupancy_queue_names(queue_name)
     )
-    rows = [row for row in snapshot["nodes"] if row["queue"] == queue_name]
+    return configured_occupancy(snapshot)
+
+
+def configured_occupancy(snapshot: dict) -> dict | None:
+    owners = owner_queue_names()
+    if not owners:
+        return None
+    rows = [row for row in snapshot["nodes"] if row["queue"] in owners]
     if not rows and snapshot.get("error"):
         return None
-    return occupancy_from_rows(rows, queue_name, snapshot)
+    # Submission queues can cross physical owner boundaries. Count the union
+    # of nodes once; summing independent owner estimates duplicates workloads.
+    return occupancy_from_rows(
+        rows, owner_queue_label(), snapshot, owner_queues=set(owners)
+    )
 
 
 def jobs_gpu_on_queue(jobs, queue_name: str) -> int:
@@ -1827,6 +1855,8 @@ def occupancy_from_rows(
     queue_name: str,
     snapshot: dict | None = None,
     jobs: list | None = None,
+    *,
+    owner_queues: set[str] | None = None,
 ) -> dict:
     """Occupancy of owner-queue nodes, including overlay pods.
 
@@ -1835,6 +1865,7 @@ def occupancy_from_rows(
     non-job, non-shared allocation belongs to interactive/Jupyter occupancy.
     """
     shared = getattr(cfg, "shared_queue", "shared")
+    owner_queues = owner_queues or {queue_name}
     workloads = [workload for row in rows for workload in row["workloads"]]
     jobs_from_pods = sum(
         workload["gpu"]
@@ -1853,10 +1884,9 @@ def occupancy_from_rows(
     )
     if snapshot:
         for item in snapshot.get("jupyter") or []:
-            # A notebook submitted directly to the owner queue must land on an
-            # owner node.  A node-less ``default`` notebook is not enough to
-            # attribute it: default can span multiple owner queues.
-            if item.get("queue") != queue_name:
+            # Placed notebooks have already been counted on their physical
+            # nodes, which may belong to a different submission queue.
+            if item.get("node") or item.get("queue") not in owner_queues:
                 continue
             key = item.get("id") or item.get("task")
             if key in jupyter_ids:
@@ -1868,7 +1898,10 @@ def occupancy_from_rows(
             if key:
                 jupyter_ids.add(key)
     reclaimable = sum(r["reclaimable"] for r in rows)
-    jobs_used = max(jobs_from_pods, jobs_gpu_on_queue(jobs, queue_name))
+    jobs_used = max(
+        jobs_from_pods,
+        sum(jobs_gpu_on_queue(jobs, name) for name in owner_queues),
+    )
     classified = jobs_used + jupyter_used + reclaimable
     pod_used = sum(r["physical_used"] for r in rows)
     allocated = sum(int(r.get("allocated") or 0) for r in rows)
@@ -1884,6 +1917,7 @@ def occupancy_from_rows(
     external = 0
     result = {
         "queue": queue_name,
+        "queue_names": sorted(owner_queues),
         "used": used,
         "total": total,
         "reclaimable": reclaimable,
@@ -1905,7 +1939,10 @@ def occupancy_from_rows(
 def refine_occupancy(occ: dict | None, jobs) -> dict | None:
     if not occ:
         return occ
-    listed = jobs_gpu_on_queue(jobs, occ.get("queue"))
+    listed = sum(
+        jobs_gpu_on_queue(jobs, name)
+        for name in occ.get("queue_names") or [occ.get("queue")]
+    )
     occ = dict(occ)
     if listed > occ.get("jobs_used", 0):
         occ["jobs_used"] = listed

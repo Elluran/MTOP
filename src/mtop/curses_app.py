@@ -96,7 +96,7 @@ class JobMonitor:
         self.job_nodes_cache = {}
         self.job_nodes_lock = threading.Lock()
         self.sort_gpu_desc = True
-        # Occupancy of the configured queue (cfg.queue_name) on its own nodes;
+        # Occupancy of the configured owner queues on their physical nodes;
         # refreshed from the rate-limited /nodes endpoint in the background.
         self.queue_occupancy = None
         self.gpu_total = 0
@@ -166,10 +166,9 @@ class JobMonitor:
         return set(self.status_options).issubset(self.selected_statuses)
 
     def update_known_queues(self, jobs):
-        """Track queue names seen in job data, preserving discovery order."""
+        """Include configured owners even when a queue has no active jobs."""
         seen = set(self.known_queues)
-        for job in jobs:
-            queue = job.get("queue_name")
+        for queue in nodes.owner_queue_names() + [job.get("queue_name") for job in jobs]:
             if queue and queue not in seen:
                 seen.add(queue)
                 self.known_queues.append(queue)
@@ -388,8 +387,7 @@ class JobMonitor:
 
     def open_resource_view(self, mode):
         allowed_queues = set(self.visible_queues())
-        if getattr(cfg, "queue_name", None):
-            allowed_queues.add(cfg.queue_name)
+        allowed_queues.update(nodes.owner_queue_names())
         if not allowed_queues:
             allowed_queues = None
         job_labels = {
@@ -617,15 +615,16 @@ class JobMonitor:
         """Draw the allocation GPU bar and, below it, the queue occupancy bar.
 
         Both bars share a label width and bar width so they line up, with one
-        empty line between them. The queue bar (cfg.queue_name) is omitted when
+        empty line between them. The owner-queue bar is omitted when
         no queue is configured.
         """
         height, width = self.stdscr.getmaxyx()
         if height < 7 or width < 20:
             return
         alloc_label = self.allocation_name or "allocation"
-        queue_name = getattr(cfg, "queue_name", None)
-        queue_label = f"{queue_name} (queue)" if queue_name else None
+        queue_name = nodes.owner_queue_label()
+        suffix = "queues" if len(nodes.owner_queue_names()) > 1 else "queue"
+        queue_label = f"{queue_name} ({suffix})" if queue_name else None
         occ = self.queue_occupancy if queue_label else None
 
         # Shared geometry so both rows align (start of bar and of usage text).

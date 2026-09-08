@@ -32,10 +32,13 @@ class CloudDataTest(unittest.TestCase):
             nodes, "_inventory_disk_path", return_value=self._inv_path
         )
         self._disk_patcher.start()
+        self._queues_patcher = patch.object(nodes.cfg, "additional_queues", [])
+        self._queues_patcher.start()
         nodes.reset_cluster_cache()
 
     def tearDown(self):
         self._disk_patcher.stop()
+        self._queues_patcher.stop()
         nodes.reset_cluster_cache()
         self._inv_dir.cleanup()
 

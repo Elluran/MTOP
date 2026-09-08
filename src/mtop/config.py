@@ -83,9 +83,10 @@ class Config:
     project_id = cfg.get("project_id")
     statuses = cfg.get("statuses")
     hidden_queues = cfg.get("hidden_queues")
-    # Queue we "own" in the allocation: its node occupancy is shown on the GPU
-    # usage bar and in the free-nodes report ("Q" screen).
+    # Primary owner queue; additional owners share its resource views/GPU bar.
     queue_name = cfg.get("queue_name")
+    # Other owner queues included in the same resource scope and GPU total.
+    additional_queues = cfg.get("additional_queues", [])
     # Queue whose jobs are pre-empted when the owner needs the node; those GPUs
     # count as free in the report. Defaults to "shared".
     shared_queue = cfg.get("shared_queue", "shared")
@@ -101,9 +102,16 @@ class Config:
     def save(self, **values):
         """Persist one or more keys to config.toml.
 
-        Uses tomlkit to round-trip the document so existing comments and
-        formatting are preserved; only the given keys are updated.
+        Uses tomlkit to preserve comments and formatting. Scope changes also
+        clear additional owner queues unless supplied with the new scope.
         """
+        # Additional owners belong to the selected scope. A new setup/queue
+        # selection starts a fresh group unless explicitly supplied together.
+        if "additional_queues" not in values and any(
+            key in values and values[key] != getattr(self, key, None)
+            for key in ("region", "allocation_id", "queue_name")
+        ):
+            values["additional_queues"] = []
         if not self.config_path.exists():
             self.config_path.write_text("")
         with open(self.config_path, "r") as file:

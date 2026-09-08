@@ -43,6 +43,12 @@
 - Cluster snapshot с раздельным кэшем capacity/inventory
 - Nodes: фильтры all/used/full/partial/free, тип Job/Jupyter, очередь, поиск, details
 - Scope по очередям, выбранным на Jobs (Tab), а не по всей аллокации подряд
+- Дополнительные собственные очереди задаются в `config.toml` через
+  `additional_queues = ["audio-editing"]` рядом с `queue_name = "nnmusic-multi"`.
+  Они видны в фильтрах даже без Jobs, входят в Nodes/Jupyters и общий GPU-счётчик
+  в TUI и Telegram. Считается объединение физических нод: workload может быть
+  отправлен в одну очередь, а размещён на ноде другой, без двойного учёта.
+  При смене workspace/allocation/основной очереди список дополнительных сбрасывается.
 - Jupyters: полный список (`running` по умолчанию / `all`), description/теги из notebooks API
 - В Jupyters `Queue` — очередь workload, а `Node Queue` — физическая очередь
   ноды. Например, `default → nnmusic-multi` возможно и не переименовывается.

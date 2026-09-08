@@ -27,7 +27,7 @@ PAGE = 8
 
 def scope_line() -> str:
     alloc = _alloc_name() or "?"
-    return f"{cfg.region or '?'} · {alloc} · {cfg.queue_name or '?'}"
+    return f"{cfg.region or '?'} · {alloc} · {nodes.owner_queue_label() or '?'}"
 
 
 def _alloc_name() -> str | None:
@@ -178,10 +178,7 @@ def _queue_occ():
         snapshot = nodes.get_cluster_snapshot(
             queue_names=nodes.occupancy_queue_names(queue_name)
         )
-        rows = [row for row in snapshot["nodes"] if row["queue"] == queue_name]
-        if not rows and snapshot.get("error"):
-            return None
-        occ = nodes.occupancy_from_rows(rows, queue_name)
+        occ = nodes.configured_occupancy(snapshot)
     if occ:
         try:
             occ = nodes.refine_occupancy(occ, fetch_jobs(["Running", "Starting"]))
@@ -263,7 +260,8 @@ def nodes_text(filt: str = "all") -> str:
         allocation_name=_alloc_name(),
         queue_names=nodes.occupancy_queue_names(q) if q else None
     )
-    rows = [r for r in snap["nodes"] if not q or r["queue"] == q]
+    allowed = set(nodes.owner_queue_names()) or None
+    rows = [r for r in snap["nodes"] if nodes.node_visible_for_queues(r, allowed)]
     if filt == "free":
         rows = [r for r in rows if r["physical_used"] == 0]
     elif filt == "partial":
@@ -300,7 +298,7 @@ def jupyter_rows(running_only: bool = True) -> list[dict]:
         allocation_name=_alloc_name(),
         queue_names=nodes.occupancy_queue_names(q) if q else None
     )
-    allowed = {q} if q else None
+    allowed = set(nodes.owner_queue_names()) or None
     owner_nodes = {
         row["node"]
         for row in snap["nodes"]
@@ -450,6 +448,7 @@ def gpus_data() -> dict:
         "region": cfg.region,
         "allocation_name": _alloc_name(),
         "queue_name": cfg.queue_name,
+        "queue_names": nodes.owner_queue_names(),
         "alloc_used": gpu.get("current") if isinstance(gpu, dict) else None,
         "alloc_total": gpu.get("all") if isinstance(gpu, dict) else None,
         "queue": None,
@@ -474,7 +473,7 @@ def nodes_data(filt: str = "all") -> dict:
         allocation_name=_alloc_name(),
         queue_names=nodes.occupancy_queue_names(q) if q else None
     )
-    allowed = {q} if q else None
+    allowed = set(nodes.owner_queue_names()) or None
     rows = [
         r for r in snap["nodes"] if nodes.node_visible_for_queues(r, allowed)
     ]
@@ -545,6 +544,7 @@ def scope_data() -> dict:
         "allocation_id": cfg.allocation_id,
         "allocation_name": _alloc_name(),
         "queue_name": cfg.queue_name,
+        "queue_names": nodes.owner_queue_names(),
         "line": scope_line(),
         "workspaces": ["DGX2-MT", "A100-MT", "SR003", "SR004", "SR005", "SR006", "SR008"],
         "allocations": [
