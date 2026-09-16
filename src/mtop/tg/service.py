@@ -19,6 +19,7 @@ from mtop.cloud.jobs import (
 )
 from mtop.cloud.monitoring import apply_display_status, get_job_gpu_utilization
 from mtop.config import config as cfg
+from mtop.cloud.jobs_cache import cached_allocation_name
 from mtop.ui.job_list import format_created_dt, priority_symbol
 
 ACTIVE = ("Running", "Pending", "InQueue", "Starting")
@@ -36,7 +37,9 @@ def _alloc_name() -> str | None:
             name = a.get("name")
             nodes.remember_allocation_name(name, cfg.allocation_id)
             return name
-    return None
+    name = cached_allocation_name(cfg.workspace_id, cfg.region, cfg.allocation_id)
+    nodes.remember_allocation_name(name, cfg.allocation_id)
+    return name
 
 
 def _prio(job: dict) -> str:
@@ -202,7 +205,9 @@ def gpus_text() -> str:
         extra = ""
         if occ.get("external"):
             extra += f" · other {occ['external']}"
-        jupyter = occ["jupyter_used"] + occ.get("unknown", 0)
+        if occ.get("unknown"):
+            extra += f" · unknown {occ['unknown']}"
+        jupyter = occ["jupyter_used"]
         lines.append(
             f"queue {occ['queue']}: {occ['used']}/{occ['total']} "
             f"(jobs {occ['jobs_used']} · jup {jupyter} · "
@@ -460,7 +465,8 @@ def gpus_data() -> dict:
             "used": occ["used"],
             "total": occ["total"],
             "jobs": occ["jobs_used"],
-            "jupyter": occ["jupyter_used"] + occ.get("unknown", 0),
+            "jupyter": occ["jupyter_used"],
+            "unknown": occ.get("unknown", 0),
             "shared": occ.get("reclaimable", 0),
             "free": occ["total"] - occ["used"],
             "nodes": occ["nodes"],

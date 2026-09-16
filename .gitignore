@@ -5,4 +5,5 @@ token.json
 creds.toml
 config.toml
 .mtop-inventory.json
+.mtop-jobs.json
 *.log

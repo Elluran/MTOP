@@ -72,6 +72,19 @@
   учёта наблюдаемых Jupyter и `shared`, в том числе для ещё запускающихся jobs.
 
 ### API / data layer
+- Чтение Jobs/Nodes, allocations и Monitoring повторяется до трёх раз при обрыве соединения, таймауте или
+  HTTP 500/502/503/504, с короткой задержкой. Ошибки авторизации, 429 и действия
+  Stop/Restart/Pause/Resume автоматически не повторяются.
+- Последний полный ответ Jobs сохраняется в `.mtop-jobs.json` на срок до часа,
+  отдельно для workspace/region/allocation/статусов. При сбое, в том числе после
+  перезапуска TUI, он отображается с ошибкой API и возрастом данных. Неполная
+  пагинация не перезаписывает кэш; отсутствие кэша отмечается явно.
+- При неполном обновлении Nodes известные подписи восстанавливаются из более
+  полного кэша только для пробелов на занятых нодах, в пределах их GPU usage.
+  Возраст скопированных данных не обнуляется; ошибка остаётся видимой.
+- Queue hints из Jobs/notebooks/capacity не заменяют полный список очередей:
+  `shared` запрашивается и при недоступном Monitoring. GPU без подтверждённого
+  workload показываются как `unknown`, а не приписываются Jupyter.
 - `get_job_nodes`, enrich priorities, awaiting-launch-resources
 - `get_cluster_snapshot`, list workspace notebooks, pause/resume notebook
 - Таймауты запросов, аккуратнее JSON/ошибки, generation в кэшах против stale updates

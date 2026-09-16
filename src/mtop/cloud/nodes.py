@@ -26,6 +26,7 @@ from pathlib import Path
 import requests
 
 from .auth import get_token
+from . import http
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown, reset_cached
 
@@ -36,6 +37,7 @@ _disk_lock = threading.RLock()
 _capacity_cache = {}
 _inventory_cache = {}
 _queues_cache = {}
+_queue_list_updated_at = {}
 _owner_queues_cache = {}
 _queue_pods_cache = {}
 _last_good_inventory = {}
@@ -131,6 +133,7 @@ def _load_disk_inventory(scope) -> None:
             float((data.get("queues") or {}).get("updated_at") or 0),
             stored_queues,
         )
+        _queue_list_updated_at[scope[1]] = float((data.get("queues") or {}).get("listed_at") or 0)
     if _last_good_inventory.get(scope, {}).get("workloads"):
         return
     saved_at = float(data.get("saved_at") or 0)
@@ -201,7 +204,10 @@ def _save_disk_queues(scope, queues, updated_at) -> None:
             {
                 "workspace_id": scope[0],
                 "allocation_id": scope[1],
-                "queues": {"updated_at": updated_at, "items": queues},
+                "queues": {
+                    "updated_at": updated_at, "items": queues,
+                    "listed_at": _queue_list_updated_at.get(scope[1], 0),
+                },
             }
         )
         _write_disk(data)
@@ -263,7 +269,7 @@ def _headers() -> dict:
 
 
 def _get(path: str, params: dict | None = None):
-    response = requests.get(
+    response = http.get(
         f"{BASE_URL}{path}", headers=_headers(), params=params, timeout=30
     )
     response.raise_for_status()
@@ -355,7 +361,9 @@ def list_queues(allocation_id: str) -> list[dict]:
     now = time.time()
     with _cluster_lock:
         cached = _queues_cache.get(allocation_id)
-    if cached and now - cached[0] < _QUEUES_TTL:
+    # Hints from capacity/notebooks may omit overlays such as shared. Only an
+    # actual /queues response establishes completeness, including after restart.
+    if cached and now - _queue_list_updated_at.get(allocation_id, 0) < _QUEUES_TTL:
         return cached[1]
     try:
         data = _get("/queues/", params={"allocation_id": allocation_id})
@@ -366,6 +374,7 @@ def list_queues(allocation_id: str) -> list[dict]:
     queues = data.get("queues", []) if isinstance(data, dict) else data
     with _cluster_lock:
         _queues_cache[allocation_id] = (now, queues)
+        _queue_list_updated_at[allocation_id] = now
     if allocation_id == cfg.allocation_id:
         _save_disk_queues((cfg.workspace_id, allocation_id), queues, now)
     return queues
@@ -1082,6 +1091,43 @@ def _dedupe_workloads(workloads: list[dict]) -> list[dict]:
     return result
 
 
+def _merge_cached_inventory(inventory, previous, capacity_nodes, queue_names):
+    """Fill only still-allocated gaps after a failed refresh, preserving age.
+
+    New observations win. Old pods must fit the remaining allocated GPU count;
+    never resurrect a released node or add old identities to a fully covered one.
+    """
+    if not previous or not (inventory.get("incomplete") or inventory.get("error")):
+        return inventory
+    previous_time = previous.get("pods_updated_at") or previous.get("updated_at") or 0
+    if not 0 <= time.time() - previous_time <= _DISK_TTL:
+        return inventory
+    workloads = list(inventory.get("workloads") or [])
+    gaps = _allocated_gap_nodes(capacity_nodes, workloads, queue_names)
+    allocated = {node["name"]: _node_allocated_gpu(node) for node in capacity_nodes}
+    restored = False
+    for node_name in gaps:
+        current = [item for item in workloads if item.get("node") == node_name]
+        old = [item for item in previous.get("workloads") or [] if item.get("node") == node_name]
+        merged = _dedupe_workloads(current + old)
+        if len(merged) <= len(current):
+            continue
+        if sum(int(item.get("gpu") or 0) for item in merged) > allocated[node_name]:
+            continue
+        workloads = [item for item in workloads if item.get("node") != node_name] + merged
+        restored = True
+    if not restored:
+        return inventory
+    return dict(
+        inventory, workloads=workloads, incomplete=True,
+        pods_updated_at=min(
+            inventory.get("pods_updated_at") or inventory.get("updated_at") or previous_time,
+            previous_time,
+        ),
+        error=inventory.get("error") or "incomplete inventory; cached identities",
+    )
+
+
 def apply_monitoring_job_priorities(jobs: list[dict]) -> None:
     """Fill job priority from the allocation-wide Monitoring snapshot.
 
@@ -1121,6 +1167,7 @@ def reset_cluster_cache() -> None:
         _capacity_cache.clear()
         _inventory_cache.clear()
         _queues_cache.clear()
+        _queue_list_updated_at.clear()
         _owner_queues_cache.clear()
         _queue_pods_cache.clear()
         _last_good_inventory.clear()
@@ -1181,6 +1228,16 @@ def _get_cluster_snapshot(
             else:
                 capacity = dict(capacity, error=str(exc))
     remember_queue_hints(capacity.get("nodes") or [], cfg.allocation_id)
+    coverage_missing = bool(
+        inventory and (not inventory.get("incomplete") or scope not in _inventory_cache)
+        and _allocated_gap_nodes(capacity.get("nodes") or [], inventory.get("workloads") or [], queue_names)
+    )
+    if coverage_missing:
+        inventory = dict(inventory, incomplete=True, error="allocated nodes missing workload identities")
+    if inventory:
+        inventory = _merge_cached_inventory(
+            inventory, good, capacity.get("nodes") or [], queue_names
+        )
 
     rate_limited = bool(
         inventory and inventory.get("error") and "429" in str(inventory.get("error"))
@@ -1201,7 +1258,7 @@ def _get_cluster_snapshot(
     scope_expanded = inventory and not set(owner_queue_names()).issubset(
         inventory.get("owner_queues") or []
     )
-    if force or not inventory or scope_expanded or now - inventory["updated_at"] >= inventory_ttl:
+    if force or not inventory or scope_expanded or coverage_missing or now - inventory["updated_at"] >= inventory_ttl:
         try:
             errors = []
             try:
@@ -1286,6 +1343,7 @@ def _get_cluster_snapshot(
 
             queues = sorted(queues, key=_queue_order)
             workloads = list(monitoring_workloads or [])
+            pods_updated_at = time.time()
             recovered_workloads = 0
             failed_queues = set()
             if use_cached_pods:
@@ -1325,6 +1383,8 @@ def _get_cluster_snapshot(
                         ]
                         recovered_workloads += len(queue_workloads)
                         if stale_error:
+                            cached_at = _queue_pods_cache.get(queue.get("id"), (0, []))[0]
+                            pods_updated_at = min(pods_updated_at, cached_at)
                             errors.append(
                                 f"{queue.get('name') or '—'}: "
                                 f"{stale_error}; stale pod cache"
@@ -1340,31 +1400,6 @@ def _get_cluster_snapshot(
                             failed_queues.add(rest_name)
                             errors.append(f"{rest_name}: skipped after 429")
                         break
-            # Keep the previous slice for queues that failed this round so the UI
-            # does not flicker to zero — but mark the cache incomplete so the
-            # next caller retries soon instead of freezing stale shared/job
-            # numbers for the full TTL (that is what made "shared" stick at an
-            # old value like 8 while the rest of the bar kept updating).
-            if inventory and (
-                failed_queues
-                or (recovering_gaps and (cooling_down or not queues))
-            ):
-                workloads.extend(
-                    item
-                    for item in inventory.get("workloads", [])
-                    if (
-                        (
-                            item.get("queue") in failed_queues
-                            if failed_queues
-                            else True
-                        )
-                        and (
-                            item.get("node") in gap_nodes
-                            if recovering_gaps
-                            else True
-                        )
-                    )
-                )
             workloads = _dedupe_workloads(workloads)
             if queue_names is not None:
                 queue_names |= occupancy_queue_names()
@@ -1373,6 +1408,9 @@ def _get_cluster_snapshot(
                     notebook_metadata, workloads, allocation_name, queue_names
                 )
             )
+            remaining_gaps = _allocated_gap_nodes(capacity.get("nodes") or [], workloads, queue_names)
+            if remaining_gaps:
+                errors.append(f"{len(remaining_gaps)} allocated nodes missing workload identities")
             hit_429 = failed_queues and any(
                 "429" in (item or "") for item in errors
             )
@@ -1425,9 +1463,9 @@ def _get_cluster_snapshot(
                         "; ".join(errors)
                     )
                     _save_disk_cooldown(scope)
-                inventory = {
+                fresh_inventory = {
                     "updated_at": time.time(),
-                    "pods_updated_at": time.time(),
+                    "pods_updated_at": pods_updated_at,
                     "workloads": workloads,
                     "owner_queues": covered_owners,
                     "source": (
@@ -1442,6 +1480,14 @@ def _get_cluster_snapshot(
                     "incomplete": bool(failed_queues or errors),
                     "error": "; ".join(errors) or None,
                 }
+                # A partial response is not richer merely because it has one
+                # pod. Retain missing known identities from both cache levels.
+                for previous in (inventory, good):
+                    fresh_inventory = _merge_cached_inventory(
+                        fresh_inventory, previous, capacity.get("nodes") or [], queue_names
+                    )
+                inventory = fresh_inventory
+                workloads = inventory["workloads"]
                 with _cluster_lock:
                     _inventory_cache[scope] = inventory
                     previous = _last_good_inventory.get(scope) or {}
@@ -1961,9 +2007,8 @@ def occupancy_from_rows(
 ) -> dict:
     """Occupancy of owner-queue nodes, including overlay pods.
 
-    ``used`` follows allocation-node usage.  Workloads actually mapped to
-    these nodes classify jobs and reclaimable shared usage.  The remaining
-    non-job, non-shared allocation belongs to interactive/Jupyter occupancy.
+    ``used`` follows allocation-node usage. Only observed workloads classify
+    Jobs, Jupyters and shared usage; missing identities remain unknown.
     """
     shared = getattr(cfg, "shared_queue", "shared")
     owner_queues = owner_queues or {queue_name}
@@ -2018,9 +2063,6 @@ def occupancy_from_rows(
     if total:
         used = min(used, total)
     leftover = max(0, used - classified)
-    if jobs is not None:
-        jupyter_used += leftover
-        leftover = 0
     unknown = leftover
     external = 0
     result = {
@@ -2067,7 +2109,6 @@ def refine_occupancy(occ: dict | None, jobs) -> dict | None:
         used = min(used, total)
     occ["used"] = used
     leftover = max(0, used - classified)
-    occ["jupyter_used"] = occ.get("jupyter_used", 0) + leftover
-    occ["unknown"] = 0
+    occ["unknown"] = leftover
     occ["external"] = 0
     return occ

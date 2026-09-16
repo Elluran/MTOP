@@ -364,7 +364,8 @@ async def home_text() -> str:
             "",
             f"{esc(q['name'])} (queue)",
             f"{text_bar(q['used'], q['total'])}  <b>{q['used']}</b> / {q['total']} GPUs Used",
-            f"(jobs {q['jobs']}, jupyter {q['jupyter']}, shared {q['shared']})",
+            f"(jobs {q['jobs']}, jupyter {q['jupyter']}, shared {q['shared']}"
+            + (f", unknown {q['unknown']}" if q.get("unknown") else "") + ")",
         ]
     return "\n".join(lines)
 

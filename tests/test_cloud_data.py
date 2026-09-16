@@ -32,6 +32,9 @@ class CloudDataTest(unittest.TestCase):
             nodes, "_inventory_disk_path", return_value=self._inv_path
         )
         self._disk_patcher.start()
+        jobs_disk = patch("mtop.cloud.jobs_cache._path", return_value=Path(self._inv_dir.name) / "jobs.json")
+        jobs_disk.start()
+        self.addCleanup(jobs_disk.stop)
         self._queues_patcher = patch.object(nodes.cfg, "additional_queues", [])
         self._queues_patcher.start()
         nodes.reset_cluster_cache()
@@ -880,7 +883,7 @@ class CloudDataTest(unittest.TestCase):
             occ["used"],
         )
 
-    def test_occupancy_unclassified_remainder_is_jupyter(self):
+    def test_occupancy_unclassified_remainder_stays_unknown(self):
         rows = [
             {
                 "queue": "owner",
@@ -910,10 +913,10 @@ class CloudDataTest(unittest.TestCase):
         # workspace-wide shared total cannot be assigned to these 36 nodes.
         self.assertEqual(occ["reclaimable"], 0)
         self.assertEqual(occ["used"], 288)
-        self.assertEqual(occ["unknown"], 0)
-        self.assertEqual(occ["jupyter_used"], 160)
+        self.assertEqual(occ["unknown"], 160)
+        self.assertEqual(occ["jupyter_used"], 0)
 
-    def test_refine_folds_leftover_when_jobs_already_match(self):
+    def test_refine_preserves_unknown_when_jobs_already_match(self):
         occ = {
             "queue": "owner",
             "used": 288,
@@ -933,8 +936,8 @@ class CloudDataTest(unittest.TestCase):
         )
         self.assertEqual(occ["jobs_used"], 128)
         self.assertEqual(occ["reclaimable"], 120)
-        self.assertEqual(occ["unknown"], 0)
-        self.assertEqual(occ["jupyter_used"], 40)
+        self.assertEqual(occ["unknown"], 22)
+        self.assertEqual(occ["jupyter_used"], 18)
 
     def test_queue_hints_survive_restart_without_queue_list(self):
         hint = {
@@ -944,10 +947,22 @@ class CloudDataTest(unittest.TestCase):
         }
         nodes.remember_queue_hints([hint])
         nodes.reset_cluster_cache()
-        with patch("mtop.cloud.nodes._get") as get:
+        with patch("mtop.cloud.nodes._get", side_effect=requests.ConnectionError("reset")) as get:
             queues = nodes.list_queues(nodes.cfg.allocation_id)
         self.assertEqual(queues, [{"id": "shared-id", "name": "shared"}])
-        get.assert_not_called()
+        get.assert_called_once()
+
+    def test_partial_queue_hints_do_not_suppress_discovery_of_shared(self):
+        owner = {"id": "owner-id", "name": "owner"}
+        shared = {"id": "shared-id", "name": "shared"}
+        nodes.remember_queue_hints([{"queue_id": "owner-id", "queue_name": "owner"}])
+        nodes.reset_cluster_cache()
+        with patch.object(nodes, "_get", return_value={"queues": [owner, shared]}) as get:
+            self.assertEqual(nodes.list_queues(nodes.cfg.allocation_id), [owner, shared])
+            nodes.remember_queue_hints([{"queue_id": "owner-id", "queue_name": "owner"}])
+            nodes.reset_cluster_cache()
+            self.assertEqual(nodes.list_queues(nodes.cfg.allocation_id), [owner, shared])
+            get.assert_called_once()
 
     def test_apply_job_node_map_fills_empty_who(self):
         rows = [

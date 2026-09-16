@@ -4,6 +4,7 @@ import time
 
 import requests
 from .auth import get_token
+from . import http, jobs_cache
 from mtop.config import config as cfg
 from mtop.utils import cached_background_thread, cooldown
 
@@ -39,11 +40,11 @@ def jobs_from_list_response(response):
     """Extract jobs from a list_jobs() result. Returns (jobs, error_message)."""
     if not isinstance(response, dict):
         return [], "Failed to fetch jobs"
-    if "jobs" in response:
-        return response["jobs"], None
     error = response.get("error_message") or response.get("detail")
     if isinstance(error, list):
         error = str(error)
+    if isinstance(response.get("jobs"), list):
+        return response["jobs"], error
     return [], error or "Failed to fetch jobs"
 
 
@@ -57,7 +58,7 @@ def _headers(api_key=None, workspace_id=None):
 
 def _fetch_queue_priorities(queue_id):
     headers = _headers()
-    response = requests.get(
+    response = http.get(
         f"https://api.ai.cloud.ru/public/v2/queues/{queue_id}/jobs",
         headers=headers,
         timeout=30,
@@ -74,7 +75,7 @@ def _fetch_queue_priorities(queue_id):
         offset = 0
         while True:
             try:
-                waiting_response = requests.get(
+                waiting_response = http.get(
                     (
                         "https://api.ai.cloud.ru/public/v2/queues/"
                         f"{queue_id}/awaiting-launch-resources"
@@ -193,7 +194,7 @@ def api_statuses_for_selection(statuses) -> list[str]:
 
 @cooldown(interval=45)
 def get_job_nodes(job_name, api_key=None, workspace_id=None):
-    response = requests.get(
+    response = http.get(
         f"https://api.ai.cloud.ru/public/v2/jobs/{job_name}/nodes",
         headers=_headers(api_key, workspace_id),
         timeout=30,
@@ -214,6 +215,24 @@ def list_jobs(
     offset: int = 0,
     limit: int = 6000,
 ):
+    """Fetch all pages, retaining the last complete query result during outages."""
+    key = jobs_cache.query_key(workspace_id, region, allocation_name, status, offset)
+    try:
+        response = _fetch_jobs(api_key, workspace_id, region, allocation_name, status, offset, limit)
+    except (requests.exceptions.RequestException, RuntimeError) as exc:
+        response = {"error_message": str(exc), "status_code": None}
+    rows, error = jobs_from_list_response(response)
+    if not error:
+        response = dict(response, jobs_updated_at=time.time(), cached=False)
+        jobs_cache.save(key, response)
+    else:
+        cached = jobs_cache.load(key)
+        if cached is not None:
+            response = dict(cached, error_message=error, cached=True)
+    return response
+
+
+def _fetch_jobs(api_key, workspace_id, region, allocation_name, status, offset, limit):
     """
     List jobs in a specified region.
 
@@ -255,7 +274,7 @@ def list_jobs(
         while True:
             params["offset"] = next_offset
             params["limit"] = page_size
-            response = requests.get(
+            response = http.get(
                 url,
                 headers=headers,
                 params=dict(params),

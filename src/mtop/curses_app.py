@@ -34,6 +34,7 @@ from mtop.ui.action_menu import show_action_menu
 from mtop.ui.status_filter_menu import show_filter_menu
 from mtop.ui.workspace_menu import show_workspace_menu
 from mtop.ui.resource_screen import show_resource_screen
+from mtop.cloud.jobs_cache import JOBS_CACHE_TTL, cached_allocation_name
 
 logging.basicConfig(filename="debug.log", level=logging.INFO)
 
@@ -92,6 +93,7 @@ class JobMonitor:
         self.allocation_name = None
         self.all_jobs_data = []
         self.jobs_error = None
+        self.jobs_updated_at = None
         self.expanded_job_names = set()
         self.job_nodes_cache = {}
         self.job_nodes_lock = threading.Lock()
@@ -232,7 +234,9 @@ class JobMonitor:
                 name = alloc.get("name")
                 nodes.remember_allocation_name(name, cfg.allocation_id)
                 return name
-        return None
+        name = cached_allocation_name(cfg.workspace_id, cfg.region, cfg.allocation_id)
+        nodes.remember_allocation_name(name, cfg.allocation_id)
+        return name
 
     def open_filter_menu(self):
         """Open the status/queue/allocation filter modal and persist changes."""
@@ -343,6 +347,8 @@ class JobMonitor:
         reset_monitoring_cache()
         self.all_jobs_data = []
         self.gpu_total = 0
+        self.jobs_updated_at = None
+        self.jobs_error = None
         self.gpu_used = 0
         self.queue_occupancy = None
         self.known_queues = []
@@ -509,7 +515,12 @@ class JobMonitor:
                     curses.color_pair(1) | curses.A_BOLD,
                 )
             if self.jobs_error and height > 6:
-                error_text = f"API error: {self.jobs_error} (cached data)"
+                updated = self.jobs_updated_at
+                cache_label = (
+                    f"cached data, {max(0, int(time.time() - updated))}s old"
+                    if updated is not None else "no cached data; retrying"
+                )
+                error_text = f"API error ({cache_label}): {self.jobs_error}"
                 self.stdscr.addstr(
                     6,
                     0,
@@ -647,12 +658,14 @@ class JobMonitor:
             queue_usage = self._usage_text(occ["used"], occ["total"])
             breakdown = [
                 f"jobs {occ.get('jobs_used', 0)}",
-                f"jupyter {occ.get('jupyter_used', 0) + occ.get('unknown', 0)}",
+                f"jupyter {occ.get('jupyter_used', 0)}",
             ]
             if occ.get("reclaimable"):
                 breakdown.append(f"shared {occ['reclaimable']}")
             if occ.get("external"):
                 breakdown.append(f"other {occ['external']}")
+            if occ.get("unknown"):
+                breakdown.append(f"unknown {occ['unknown']}")
             queue_usage += f" ({', '.join(breakdown)})"
             usage_w = max(usage_w, len(queue_usage))
         bar_width = max(0, min(width - 4 - label_w - usage_w, 80))
@@ -762,6 +775,22 @@ class JobMonitor:
         if self.selected_job >= len(self.jobs_data):
             self.selected_job = max(0, len(self.jobs_data) - 1)
 
+    def accept_jobs_response(self, response):
+        """Keep stale rows visibly marked; never claim an empty cache is data."""
+        if response is None:
+            return
+        jobs, error = jobs_from_list_response(response)
+        self.jobs_error = error
+        if isinstance(response, dict) and isinstance(response.get("jobs"), list):
+            self.all_jobs_data = jobs
+            self.jobs_updated_at = response.get("jobs_updated_at", time.time())
+        elif (
+            self.jobs_updated_at is None
+            or time.time() - self.jobs_updated_at > JOBS_CACHE_TTL
+        ):
+            self.all_jobs_data = []
+            self.jobs_updated_at = None
+
     def run(self):
         """Main application loop."""
         curses.curs_set(0)  # Hide cursor
@@ -783,15 +812,8 @@ class JobMonitor:
                     status=api_statuses_for_selection(self.selected_statuses),
                 )
             except Exception as exc:
-                response = None
-                self.jobs_error = str(exc)
-            if response is not None:
-                jobs, error = jobs_from_list_response(response)
-                if error:
-                    self.jobs_error = error
-                else:
-                    self.jobs_error = None
-                    self.all_jobs_data = jobs
+                response = {"error_message": str(exc)}
+            self.accept_jobs_response(response)
 
             nodes.remember_queue_hints(self.all_jobs_data)
             nodes.remember_owner_queues(self.all_jobs_data, workspace_scoped=True)
@@ -843,7 +865,7 @@ class JobMonitor:
                     if occupancy is not None:
                         self.queue_occupancy = nodes.refine_occupancy(
                             occupancy,
-                            self.all_jobs_data,
+                            self.all_jobs_data if not self.jobs_error else [],
                         )
                 except Exception as exc:
                     logging.warning("queue occupancy refresh failed: %s", exc)
