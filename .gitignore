@@ -4,5 +4,6 @@ token.json
 *.egg-info
 creds.toml
 config.toml
-
-debug.log
+.mtop-inventory.json
+.mtop-jobs.json
+*.log

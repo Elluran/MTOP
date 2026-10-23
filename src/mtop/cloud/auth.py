@@ -80,7 +80,7 @@ def get_token():
 
         return access_token
     else:
-        raise Exception(
+        raise RuntimeError(
             "Authentication failed: "
             f"{response.get('error_message') or response.get('detail') or 'Unknown error'}"
         )

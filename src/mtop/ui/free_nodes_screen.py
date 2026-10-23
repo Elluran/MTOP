@@ -46,7 +46,6 @@ def _build_report_lines(data: dict) -> list[tuple[str, int]]:
     info = curses.color_pair(6)
     normal = curses.color_pair(2)
     dim = curses.color_pair(2) | curses.A_DIM
-    green = curses.color_pair(4)
 
     lines: list[tuple[str, int]] = []
     lines.append((f"Allocation: {data['allocation']}", head))

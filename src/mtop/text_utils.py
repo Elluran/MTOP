@@ -22,6 +22,30 @@ def wrap_instance_type(text: str, width: int) -> List[str]:
     return output
 
 
+def wrap_hyphenated(text: str, width: int) -> List[str]:
+    """Wrap on hyphens without dropping characters (full job names)."""
+    if not text:
+        return [""]
+    width = max(1, width)
+    parts = text.split("-")
+    lines = [parts[0]]
+    for piece in parts[1:]:
+        candidate = f"{lines[-1]}-{piece}" if lines[-1] else piece
+        if len(candidate) <= width:
+            lines[-1] = candidate
+        else:
+            lines.append(piece)
+    out: List[str] = []
+    for line in lines:
+        if not line:
+            continue
+        while len(line) > width:
+            out.append(line[:width])
+            line = line[width:]
+        out.append(line)
+    return out or [""]
+
+
 def truncate_text(text: str, width: int) -> str:
     """Truncate text to fit within width, adding ellipsis if needed."""
     if len(text) <= width:

@@ -2,7 +2,7 @@ import curses
 import logging
 from datetime import datetime, timedelta, timezone
 
-from mtop.text_utils import wrap_text, wrap_instance_type
+from mtop.text_utils import wrap_text, wrap_instance_type, wrap_hyphenated
 
 UTC_PLUS_3 = timezone(timedelta(hours=3))
 
@@ -13,6 +13,17 @@ def format_created_dt(value: str) -> str:
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return dt.astimezone(UTC_PLUS_3).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return value
+
+
+def format_created_short(value: str) -> str:
+    """Compact table timestamp: ``08-28 12:04`` (UTC+3, no year/seconds)."""
+    if not value:
+        return value
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.astimezone(UTC_PLUS_3).strftime("%m-%d %H:%M")
     except ValueError:
         return value
 
@@ -45,7 +56,7 @@ def priority_symbol(priority_class: str) -> str:
         return "L"
     if priority in ("medium", "shared-medium"):
         return "M"
-    return "?"
+    return "—"
 
 
 def get_priority_color(symbol, is_selected, default):
@@ -61,11 +72,23 @@ def get_priority_color(symbol, is_selected, default):
 
 
 MIN_TABLE_HEIGHT = 4
+COL_RULE = "│"
+
+
+def sep_after(header: str) -> str:
+    """Separator drawn after a column. Extra space after Job Name before Status."""
+    pad = "  " if header == "Job Name" else " "
+    return f"{pad}{COL_RULE} "
+
+
+def table_row_width(headers, col_widths) -> int:
+    total = sum(col_widths[header] for header in headers)
+    total += sum(len(sep_after(header)) for header in headers[:-1])
+    return total
 
 
 def table_fits(width, height, headers, col_widths):
-    total_width = sum(col_widths[header] for header in headers) + len(headers) - 1
-    return total_width <= width and height >= MIN_TABLE_HEIGHT
+    return table_row_width(headers, col_widths) <= width and height >= MIN_TABLE_HEIGHT
 
 
 def draw_terminal_too_small(stdscr):
@@ -100,7 +123,7 @@ def clear_row(stdscr, row, width, attr=0):
         pass
 
 
-def draw_separator_line(stdscr, start_row, available_width):
+def draw_separator_line(stdscr, start_row, available_width, headers=None, col_widths=None):
     height, width = stdscr.getmaxyx()
     if start_row >= height:
         raise curses.error
@@ -108,7 +131,23 @@ def draw_separator_line(stdscr, start_row, available_width):
     safe_width = max(0, min(available_width, width))
     if safe_width == 0:
         return
-    stdscr.addstr(start_row, 0, "─" * safe_width)
+    line = ["─"] * safe_width
+    if headers and col_widths:
+        x = 0
+        for i, header in enumerate(headers):
+            x += col_widths[header]
+            if i >= len(headers) - 1:
+                break
+            sep = sep_after(header)
+            pipe_at = x + sep.index(COL_RULE)
+            if 0 <= pipe_at < safe_width:
+                line[pipe_at] = COL_RULE
+            x += len(sep)
+    attr = curses.color_pair(2) | curses.A_DIM
+    try:
+        stdscr.addstr(start_row, 0, "".join(line), attr)
+    except curses.error:
+        pass
 
 
 def draw_header(stdscr, headers, start_row, col_widths, available_width):
@@ -116,22 +155,28 @@ def draw_header(stdscr, headers, start_row, col_widths, available_width):
     if start_row + 2 >= height:
         raise curses.error
 
-    draw_separator_line(stdscr, start_row, available_width)
+    draw_separator_line(stdscr, start_row, available_width, headers, col_widths)
     start_row += 1
     clear_row(stdscr, start_row, available_width)
 
     x = 0
-    for header in headers:
+    header_attr = curses.color_pair(3) | curses.A_BOLD
+    rule_attr = curses.color_pair(2) | curses.A_DIM
+    for i, header in enumerate(headers):
         col_width = col_widths[header]
         if x + col_width > available_width:
             raise curses.error
-        text = header[:col_width]
-        stdscr.addstr(
-            start_row, x, text, curses.color_pair(3) | curses.A_BOLD
-        )
-        x += col_width + 1
+        text = header.ljust(col_width)[:col_width]
+        stdscr.addstr(start_row, x, text, header_attr)
+        x += col_width
+        if i < len(headers) - 1:
+            sep = sep_after(header)
+            if x + len(sep) > available_width:
+                raise curses.error
+            stdscr.addstr(start_row, x, sep, rule_attr)
+            x += len(sep)
 
-    draw_separator_line(stdscr, start_row + 1, available_width)
+    draw_separator_line(stdscr, start_row + 1, available_width, headers, col_widths)
     return start_row
 
 
@@ -143,38 +188,6 @@ def format_gpu_util(util, pending=False):
     if util >= 100:
         return "100%"
     return f"{util:.0f}%"
-
-
-def seconds_to_dhm(time_str):
-    """
-    Convert a time string in seconds format (e.g., "1234s") to "dd:hh:mm" format.
-
-    Args:
-        time_str: String in format "1234s" or integer representing seconds
-
-    Returns:
-        String in format "dd:hh:mm"
-    """
-    # Extract the numeric value
-    try:
-        if isinstance(time_str, str):
-            seconds = int(time_str.rstrip("s"))
-        else:
-            seconds = int(time_str)
-    except (TypeError, ValueError):
-        return "—"
-
-    # Calculate days, hours, and minutes
-    days = seconds // 86400  # 86400 seconds in a day
-    remaining = seconds % 86400
-
-    hours = remaining // 3600  # 3600 seconds in an hour
-    remaining = remaining % 3600
-
-    minutes = remaining // 60
-
-    # Format as dd:hh:mm with zero padding
-    return f"{days:02d}:{hours:02d}:{minutes:02d}"
 
 
 def node_tree_lines(job_name, expanded_job_names, node_state):
@@ -217,7 +230,6 @@ def draw_job_list(
         "GPUs",
         "Utlz",
         "Instance Type",
-        "Duration",
     ]
 
     header_to_data_key = {
@@ -230,45 +242,42 @@ def draw_job_list(
         "GPUs": "gpu_count",
         "Utlz": "gpu_util",
         "Instance Type": "instance_type",
-        "Duration": "duration",
     }
 
     available_width = width
-    separators = len(headers) - 1  # Space between columns
-    usable_width = available_width - separators
+    usable_width = available_width - sum(
+        len(sep_after(header)) for header in headers[:-1]
+    )
 
-    # Fixed widths for columns that must not wrap (calculated from sample data)
+    # Job Name wraps on hyphens. Instance Type is allowed to wrap so
+    # Description keeps the leftover width.
     fixed_widths = {
-        "Status": 10,  # Status - "Running" fits in 8
+        "Job Name": 24,
+        "Status": 10,
         "P": 2,
-        "Queue": 16,
-        "Instance Type": 28,  # Instance Type - "a100plus.8gpu.80vG.96C.1456G" needs ~30
-        "Created": 19,  # Created - "2025-07-19 13:55:59" (UTC+3) needs 19
-        "GPUs": 4,  # GPUs - max expected is 4 chars
-        "Utlz": 4,  # GPU utilization % over the last hour
-        "Duration": 8,  # Duration - "00:03:42" needs 8, could be longer for days
+        "Queue": 14,
+        "Instance Type": 18,  # wraps: a100plus.8gpu / 80vG.96C.1456G
+        "Created": 11,
+        "GPUs": 4,
+        "Utlz": 4,
     }
 
-    # Calculate remaining width for Job Name and Description
+    # Remaining width goes to Description
     fixed_total = sum(fixed_widths.values())
     remaining_width = usable_width - fixed_total
 
-    if remaining_width < 25:
+    if remaining_width < 20:
         fixed_widths["Queue"] = 10
-        fixed_widths["Instance Type"] = 7
+        fixed_widths["Instance Type"] = 13  # "a100plus.8gpu"
         fixed_total = sum(fixed_widths.values())
         remaining_width = usable_width - fixed_total
-    elif remaining_width < 100:
-        fixed_widths["Instance Type"] = 14
+    elif remaining_width < 40:
+        fixed_widths["Instance Type"] = 16
         fixed_total = sum(fixed_widths.values())
         remaining_width = usable_width - fixed_total
-
-    job_name_width = min(max(20, remaining_width * 55 // 100), 47)
-    description_width = max(12, remaining_width - job_name_width)
 
     col_widths = dict(**fixed_widths)
-    col_widths["Job Name"] = job_name_width
-    col_widths["Description"] = description_width
+    col_widths["Description"] = max(12, remaining_width)
 
     if not table_fits(available_width, height, headers, col_widths):
         draw_terminal_too_small(stdscr)
@@ -299,17 +308,17 @@ def draw_job_list(
                     job.get("gpu_util"), job.get("gpu_util_pending", False)
                 )
             elif header == "Created":
-                text = format_created_dt(str(job.get("created_dt", "")))
+                text = format_created_short(str(job.get("created_dt", "")))
             else:
                 text = str(job.get(header_to_data_key[header], ""))
             col_width = col_widths[header]
 
-            if header in ["Job Name", "Description"]:
+            if header == "Description":
                 wrapped_lines = wrap_text(text, col_width)
+            elif header == "Job Name":
+                wrapped_lines = wrap_hyphenated(text, col_width)
             elif header == "Instance Type":
                 wrapped_lines = wrap_instance_type(text, col_width)
-            elif header == "Duration":
-                wrapped_lines = [seconds_to_dhm(text)]
             elif header == "P":
                 wrapped_lines = [text.center(col_width)]
             else:
@@ -430,7 +439,21 @@ def draw_job_list(
                 except curses.error:
                     logging.info("curses.error 194 job_list.py")
                     pass
-                x += col_width + 1
+                x += col_width
+                if col_idx < len(headers) - 1:
+                    sep = sep_after(header)
+                    sep_attr = (
+                        curses.color_pair(1)
+                        if job_idx == selected_job
+                        else curses.color_pair(2) | curses.A_DIM
+                    )
+                    if x + len(sep) > available_width:
+                        sep = sep[: max(0, available_width - x)]
+                    try:
+                        stdscr.addstr(current_row + row_offset, x, sep, sep_attr)
+                    except curses.error:
+                        pass
+                    x += len(sep)
 
         tree_lines = tree_lines[
             : max(0, height - 2 - (current_row + max_lines))
@@ -456,11 +479,12 @@ def draw_job_list(
         total_lines = max_lines + len(tree_lines)
         if total_lines != 0:
             try:
-                stdscr.addstr(
+                draw_separator_line(
+                    stdscr,
                     current_row + total_lines,
-                    0,
-                    "-" * available_width,
-                    curses.color_pair(2) | curses.A_DIM,
+                    available_width,
+                    headers,
+                    col_widths,
                 )
             except curses.error:
                 pass
